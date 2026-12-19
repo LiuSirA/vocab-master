@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import {
   ChevronLeft, ChevronRight, Volume2, Star, X, Check, RotateCcw, Keyboard,
-  Layers, PenLine, Headphones, ListChecks, Lightbulb, Sparkles, BookMarked, Mic,
+  Layers, PenLine, Headphones, ListChecks, Lightbulb, Sparkles, BookMarked, Mic, BookOpen,
 } from 'lucide-react'
 import { useStore, store } from '../lib/store.js'
 import { EXAMS, useExamData, parseExchange, filterByVersion } from '../lib/data.js'
@@ -10,6 +10,9 @@ import { speak } from '../lib/speech.js'
 import { toSpelling, spellingEqual } from '../lib/spelling.js'
 import AiHelper from '../components/AiHelper.jsx'
 import SpeakPractice from '../components/SpeakPractice.jsx'
+import BatchMnemonic from '../components/BatchMnemonic.jsx'
+import StoryModal from '../components/StoryModal.jsx'
+import { getAIConfig, askDistractors } from '../lib/ai.js'
 
 const MODES = [
   { key: 'flash', label: '卡片记忆', icon: Layers, desc: '看词 → 回忆 → 评分' },
@@ -41,6 +44,8 @@ export default function StudyView({ initialMode = null, onConsumedInitialMode } 
   const [flipped, setFlipped] = useState(false)
   const [done, setDone] = useState(false)
   const [stats, setStats] = useState({ count: 0, correct: 0 })
+  const [batchOpen, setBatchOpen] = useState(false)
+  const [storyOpen, setStoryOpen] = useState(false)
 
   const words = data?.words || []
   const isK12 = exam?.group === 'k12'
@@ -116,7 +121,7 @@ export default function StudyView({ initialMode = null, onConsumedInitialMode } 
   }
 
   function exit() {
-    setMode(null); setSession([]); setDone(false)
+    setBatchOpen(false); setStoryOpen(false); setMode(null); setSession([]); setDone(false)
   }
 
   // 键盘快捷键（桌面端）
@@ -253,6 +258,7 @@ export default function StudyView({ initialMode = null, onConsumedInitialMode } 
     const pct = stats.count ? Math.round((stats.correct / stats.count) * 100) : 0
     const isSpeak = mode === 'speak'
     return (
+      <>
       <div className="view center session-done">
         <div className="done-icon"><Sparkles size={40} /></div>
         <h2>{isSpeak ? '口语跟读完成！' : '本轮完成！'}</h2>
@@ -273,7 +279,16 @@ export default function StudyView({ initialMode = null, onConsumedInitialMode } 
         </div>
         <button className="primary-btn" onClick={exit}>返回</button>
         <button className="ghost-btn" onClick={() => start(mode)}>再来一轮 <RotateCcw size={15} /></button>
+        {!isSpeak && session.length > 0 && (
+          <button className="ghost-btn" onClick={() => setBatchOpen(true)}><Sparkles size={15} /> 批量助记本轮词</button>
+        )}
+        {!isSpeak && session.length >= 2 && (
+          <button className="ghost-btn" onClick={() => setStoryOpen(true)}><BookOpen size={15} /> 词串故事</button>
+        )}
       </div>
+      {batchOpen && <BatchMnemonic words={session.map((x) => x.word)} onClose={() => setBatchOpen(false)} />}
+      {storyOpen && <StoryModal words={session.map((x) => x.word)} onClose={() => setStoryOpen(false)} />}
+      </>
     )
   }
 
@@ -292,6 +307,9 @@ export default function StudyView({ initialMode = null, onConsumedInitialMode } 
         <span className="mode-tag">{mode === 'weak' ? '难词本' : MODES.find((m) => m.key === mode)?.label}</span>
         {(mode === 'flash' || mode === 'weak') && flipped && (
           <span className="kbd-hint">按 1-4 评分</span>
+        )}
+        {mode !== 'speak' && session.length > 1 && (
+          <button className="session-ai-btn" onClick={() => setBatchOpen(true)}><Sparkles size={12} /> 批量助记</button>
         )}
       </div>
 
@@ -322,6 +340,7 @@ export default function StudyView({ initialMode = null, onConsumedInitialMode } 
           onNext={(score) => onSpeakNext(item.word, score)}
         />
       )}
+      {batchOpen && <BatchMnemonic words={session.map((x) => x.word)} onClose={() => setBatchOpen(false)} />}
     </div>
   )
 }
@@ -415,18 +434,38 @@ function useOptionKeys(options, picked, choose) {
 }
 
 function ChoiceQuiz({ item, pool, onAnswer, rate }) {
+  const state = useStore()
+  const cfg = getAIConfig(state)
   const word = item.word
   const [options, setOptions] = useState([])
   const [picked, setPicked] = useState(null)
+  const [aiTag, setAiTag] = useState(false)
+  const pickedRef = useRef(null)
+
   useEffect(() => {
-    const distract = pickDistractors(pool, word, 3)
-    const opts = [...distract.map((w) => ({ w, correct: false })), { w: word, correct: true }]
-    setOptions(opts.sort(() => Math.random() - 0.5))
+    pickedRef.current = null
     setPicked(null)
+    setAiTag(false)
+    const correctLabel = word.t?.[0] || '—'
+    const distract = pickDistractors(pool, word, 3)
+    const base = [...distract.map((w) => ({ label: w.t?.[0] || '—', correct: false })), { label: correctLabel, correct: true }]
+    setOptions(base.sort(() => Math.random() - 0.5))
+    // 练习增强：开启后异步请求 AI 干扰项并替换错误选项；失败/超时保持本地干扰项
+    if (cfg.provider !== 'openai' || !cfg.aiQuiz) return
+    const ctrl = new AbortController()
+    let alive = true
+    askDistractors({ word, config: cfg, signal: ctrl.signal }).then((arr) => {
+      if (!alive || !arr || arr.length < 2 || pickedRef.current !== null) return
+      const wrong = arr.slice(0, 3).map((label) => ({ label, correct: false }))
+      setOptions([{ label: correctLabel, correct: true }, ...wrong].sort(() => Math.random() - 0.5))
+      setAiTag(true)
+    }).catch(() => { /* 回退本地干扰项，不打扰用户 */ })
+    return () => { alive = false; try { ctrl.abort() } catch { /* ignore */ } }
   }, [word.w])
 
   function choose(opt) {
-    if (picked !== null) return
+    if (pickedRef.current !== null) return
+    pickedRef.current = opt
     setPicked(opt)
     setTimeout(() => onAnswer(opt.correct), 650)
   }
@@ -435,6 +474,7 @@ function ChoiceQuiz({ item, pool, onAnswer, rate }) {
   return (
     <div className="quiz-card">
       <div className="quiz-question">下列哪个是 <b>{word.w}</b> 的意思？</div>
+      {aiTag && <div className="quiz-ai-tag"><Sparkles size={11} /> 干扰项由 AI 生成</div>}
       <button className="quiz-audio" onClick={() => speak(word.w, rate)}><Volume2 size={16} /> 听发音</button>
       <div className="option-list">
         {options.map((o, i) => {
@@ -446,7 +486,7 @@ function ChoiceQuiz({ item, pool, onAnswer, rate }) {
           return (
             <button key={i} className={`option ${cls}`} onClick={() => choose(o)}>
               <span className="option-key">{String.fromCharCode(65 + i)}</span>
-              <span>{o.w.t?.[0] || '—'}</span>
+              <span>{o.label}</span>
             </button>
           )
         })}

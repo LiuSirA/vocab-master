@@ -25,6 +25,7 @@ CASES = [
     ('round5', 'test_round5.py'),            # 口语并入学习页
     ('review_fixes', 'test_review_fixes.py'),  # 备份脱敏/恢复回滚/麦克风竞态
     ('e2e_findings', 'test_e2e_findings.py'),  # 审查发现 P2-1/P3-1/P3-2/P3-3 复现与修复回归
+    ('ai_enhance', 'test_ai_enhance.py'),      # AI 增强：缓存/批量/风格/重试/干扰项/诊断/故事/练习单
     ('cross_browser', 'test_cross_browser.py'),  # Firefox / WebKit 跨浏览器冒烟（未安装时自动跳过）
 ]
 

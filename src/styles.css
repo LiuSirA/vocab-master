@@ -869,3 +869,95 @@ button { cursor: pointer; border: none; background: none; color: inherit; }
 
 :root[data-theme="dark"] .kb-note { background: rgba(148,163,184,.08); }
 :root[data-theme="dark"] .sv-item.kb { background: rgba(59,130,246,.14); border-color: rgba(59,130,246,.35); }
+
+/* ===== AI 风格 / 结构化分段 / 批量助记 ===== */
+.ai-styles { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+.ai-style-chip { font-size: 10.5px; padding: 3px 9px; border-radius: 12px; border: 1px solid var(--line); background: transparent; color: var(--muted); line-height: 1.5; }
+.ai-style-chip.active { background: #eef2ff; border-color: var(--primary); color: var(--primary); font-weight: 600; }
+.ai-sections { display: flex; flex-direction: column; gap: 8px; }
+.ai-sec { padding-left: 8px; border-left: 2px solid #c7d2fe; }
+.ai-sec-title { font-size: 11px; font-weight: 700; color: var(--primary); margin-bottom: 2px; letter-spacing: .3px; }
+.ai-sec-body { white-space: pre-wrap; word-break: break-word; line-height: 1.75; }
+.ai-sec-note { border-left-color: var(--line); }
+.ai-sec-note .ai-sec-title { color: var(--muted); font-weight: 600; }
+.ai-sec-note .ai-sec-body { color: var(--muted); font-size: 11px; }
+.ai-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.ai-act { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; padding: 4px 9px; border-radius: 8px; border: 1px solid var(--line); background: #fff; color: var(--text); cursor: pointer; }
+.ai-act:hover { border-color: var(--primary); color: var(--primary); }
+.session-ai-btn { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; padding: 4px 10px; border-radius: 14px; border: 1px solid #c7d2fe; background: #eef2ff; color: #4338ca; cursor: pointer; }
+
+.batch-modal { max-width: 600px; }
+.batch-title { display: flex; align-items: center; gap: 7px; font-size: 17px; margin: 0 34px 6px 0; }
+.batch-sub { font-size: 11.5px; color: var(--muted); line-height: 1.6; margin: 0 0 6px; }
+.batch-privacy { font-size: 11px; color: #92400e; background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; padding: 7px 10px; line-height: 1.6; margin: 0 0 10px; }
+.batch-progress { display: flex; align-items: center; gap: 10px; margin: 8px 0 12px; }
+.batch-progress .progress-bar { flex: 1; height: 6px; background: #e2e8f0; border-radius: 6px; overflow: hidden; }
+.batch-progress .progress-bar > div { height: 100%; background: linear-gradient(90deg, #6366f1, #8b5cf6); transition: width .25s; }
+.batch-progress span { font-size: 11px; color: var(--muted); white-space: nowrap; }
+.batch-list { display: flex; flex-direction: column; gap: 8px; max-height: 46vh; overflow-y: auto; padding-right: 2px; margin-bottom: 12px; }
+.batch-item { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: #fff; }
+.batch-item.st-done, .batch-item.st-cached { border-color: #c7d2fe; }
+.batch-item.st-error { border-color: #fecaca; background: #fff7f7; }
+.batch-item-head { display: flex; align-items: center; gap: 8px; }
+.batch-word { font-size: 14px; }
+.batch-badge { font-size: 10px; padding: 1px 8px; border-radius: 10px; background: #f1f5f9; color: var(--muted); }
+.batch-badge.running { background: #eef2ff; color: #4338ca; }
+.batch-badge.done { background: #dcfce7; color: #15803d; }
+.batch-badge.cached { background: #dbeafe; color: #1d4ed8; }
+.batch-badge.error { background: #fee2e2; color: #b91c1c; }
+.batch-item-actions { margin-left: auto; display: flex; gap: 5px; }
+.batch-text { margin-top: 8px; font-size: 12.5px; color: var(--text); }
+.batch-pending { font-size: 11px; color: var(--muted); margin-top: 6px; }
+.batch-foot { display: flex; gap: 10px; align-items: center; }
+.batch-foot .primary-btn { flex: 1; justify-content: center; }
+.batch-foot .ghost-btn { flex-shrink: 0; }
+
+:root[data-theme="dark"] .ai-style-chip.active { background: rgba(99,102,241,.24); border-color: #6366f1; color: #c7d2fe; }
+:root[data-theme="dark"] .ai-sec { border-left-color: #4b57b8; }
+:root[data-theme="dark"] .ai-sec-title { color: #a5b4fc; }
+:root[data-theme="dark"] .ai-act { background: #141d33; border-color: #2b3a5a; color: var(--text); }
+:root[data-theme="dark"] .ai-act:hover { border-color: #6366f1; color: #c7d2fe; }
+:root[data-theme="dark"] .session-ai-btn { background: rgba(99,102,241,.22); border-color: #4b57b8; color: #c7d2fe; }
+:root[data-theme="dark"] .batch-item { background: #141d33; border-color: #2b3a5a; }
+:root[data-theme="dark"] .batch-item.st-done, :root[data-theme="dark"] .batch-item.st-cached { border-color: #4b57b8; }
+:root[data-theme="dark"] .batch-item.st-error { background: rgba(239,68,68,.1); border-color: rgba(239,68,68,.4); }
+:root[data-theme="dark"] .batch-privacy { background: rgba(245,158,11,.12); border-color: rgba(245,158,11,.35); color: #fcd34d; }
+:root[data-theme="dark"] .batch-progress .progress-bar { background: #24314f; }
+:root[data-theme="dark"] .batch-badge { background: rgba(148,163,184,.16); color: #cbd5e1; }
+:root[data-theme="dark"] .batch-badge.running { background: rgba(99,102,241,.24); color: #c7d2fe; }
+:root[data-theme="dark"] .batch-badge.done { background: rgba(34,197,94,.18); color: #86efac; }
+:root[data-theme="dark"] .batch-badge.cached { background: rgba(59,130,246,.2); color: #93c5fd; }
+:root[data-theme="dark"] .batch-badge.error { background: rgba(239,68,68,.2); color: #fca5a5; }
+
+/* AI 高级参数 */
+.ai-advanced { border: 1px dashed var(--line); border-radius: 12px; padding: 10px 12px; background: #fbfcff; }
+.ai-advanced summary { font-size: 12px; font-weight: 600; color: var(--primary); cursor: pointer; }
+.ai-adv-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 10px 0; }
+.ai-prompt-input { width: 100%; resize: vertical; font-family: inherit; line-height: 1.5; }
+.ai-adv-toggle { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin: 10px 0; }
+.ai-adv-toggle strong { display: block; font-size: 12.5px; }
+.ai-adv-toggle span { display: block; font-size: 10.5px; color: var(--muted); line-height: 1.55; margin-top: 2px; }
+.ai-cache-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 11px; color: var(--muted); margin-top: 8px; flex-wrap: wrap; }
+:root[data-theme="dark"] .ai-advanced { background: rgba(99,102,241,.08); border-color: #33417a; }
+:root[data-theme="dark"] .ai-advanced summary { color: #a5b4fc; }
+
+/* ===== 学习诊断 / 词串故事 / 练习单按钮 ===== */
+.result-actions { flex-wrap: wrap; justify-content: flex-end; row-gap: 6px; }
+.result-actions .batch-known-btn:disabled { opacity: .5; cursor: not-allowed; }
+.quiz-ai-tag { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; color: #4338ca; background: #eef2ff; border: 1px solid #c7d2fe; border-radius: 10px; padding: 2px 8px; margin: -10px 0 12px; }
+.diag-weak { font-size: 12px; line-height: 1.7; color: var(--text); background: #f8fafc; border-radius: 10px; padding: 9px 11px; margin: 10px 0 6px; }
+.diag-suggest { margin: 6px 0 10px; padding-left: 20px; }
+.diag-suggest li { font-size: 12.5px; line-height: 1.7; color: var(--text); margin-bottom: 4px; }
+.diag-ai-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.diag-ai-hint { font-size: 11px; color: var(--muted); line-height: 1.5; }
+.diag-ai-box { margin-top: 10px; }
+.diag-ai-text { font-size: 12.5px; line-height: 1.8; white-space: pre-wrap; word-break: break-word; color: var(--text); }
+.story-words { display: flex; flex-wrap: wrap; gap: 5px; margin: 6px 0 8px; }
+.story-chip { font-size: 11px; padding: 2px 9px; border-radius: 10px; background: #eef2ff; color: #4338ca; border: 1px solid #c7d2fe; }
+.story-panel { margin-top: 8px; }
+.story-text { font-size: 13px; line-height: 1.85; white-space: pre-wrap; word-break: break-word; color: var(--text); }
+.story-text mark { background: #fde68a; color: #78350f; border-radius: 3px; padding: 0 2px; }
+:root[data-theme="dark"] .quiz-ai-tag { background: rgba(99,102,241,.22); border-color: #4b57b8; color: #c7d2fe; }
+:root[data-theme="dark"] .diag-weak { background: #1a2540; }
+:root[data-theme="dark"] .story-chip { background: rgba(99,102,241,.2); border-color: #4b57b8; color: #c7d2fe; }
+:root[data-theme="dark"] .story-text mark { background: rgba(245,158,11,.35); color: #fde68a; }

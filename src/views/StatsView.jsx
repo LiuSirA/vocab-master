@@ -1,8 +1,10 @@
-import React, { useMemo } from 'react'
-import { Flame, Target, TrendingUp, CalendarDays, CheckCircle2, Brain, AlertTriangle, BarChart3, Mic } from 'lucide-react'
+import React, { useMemo, useState, useRef, useEffect } from 'react'
+import { Flame, Target, TrendingUp, CalendarDays, CheckCircle2, Brain, AlertTriangle, BarChart3, Mic, ClipboardList, Sparkles } from 'lucide-react'
 import { useStore, todayStr } from '../lib/store.js'
-import { EXAMS } from '../lib/data.js'
+import { EXAMS, useExamData } from '../lib/data.js'
 import { mastery, retrievability } from '../lib/fsrs.js'
+import { buildDiagnosis } from '../lib/diagnosis.js'
+import { getAIConfig, getAIStatus, askDiagnosis, cleanText } from '../lib/ai.js'
 
 function lastNDays(n) {
   const arr = []
@@ -18,6 +20,23 @@ export default function StatsView() {
   const examKey = state.activeExam
   const exam = EXAMS.find((e) => e.key === examKey)
   const progress = state.progress[examKey] || {}
+  const { data } = useExamData(examKey)
+  const cfg = getAIConfig(state)
+  const aiReady = cfg.provider === 'openai' && getAIStatus(cfg).ok
+  const [diagText, setDiagText] = useState('')
+  const [diagErr, setDiagErr] = useState('')
+  const [diagBusy, setDiagBusy] = useState(false)
+  const [diagCached, setDiagCached] = useState(false)
+  const diagAbort = useRef(null)
+  const diagAlive = useRef(true)
+
+  useEffect(() => {
+    diagAlive.current = true
+    return () => {
+      diagAlive.current = false
+      try { diagAbort.current?.abort() } catch { /* ignore */ }
+    }
+  }, [])
 
   const totals = useMemo(() => {
     let learning = 0, mastered = 0, totalCorrect = 0, totalReviews = 0, lapses = 0
@@ -99,6 +118,42 @@ export default function StatsView() {
   const speakToday = (speak.days || {})[todayStr()] || 0
   const speakDays = Object.keys(speak.days || {}).length
 
+  // 学习诊断：本地规则统计；summaryText 仅在用户主动点击 AI 诊断时发送
+  const diag = useMemo(() => buildDiagnosis({
+    progress,
+    daily: state.daily || {},
+    speak,
+    streak: state.streak || {},
+    goal: state.settings?.dailyGoal || 30,
+    words: data?.words || [],
+    examFull: exam?.full || '',
+  }), [progress, state.daily, speak, state.streak, state.settings?.dailyGoal, data, exam])
+
+  async function runDiag(force = false) {
+    if (diagBusy || !aiReady) return
+    setDiagBusy(true); setDiagErr('')
+    const ctrl = new AbortController()
+    diagAbort.current = ctrl
+    try {
+      const r = await askDiagnosis({
+        summaryText: diag.summaryText,
+        config: cfg,
+        signal: ctrl.signal,
+        force,
+        onDelta: (_d, full) => { if (diagAlive.current) setDiagText(full) },
+      })
+      if (diagAlive.current) { setDiagText(r.text); setDiagCached(!!r.cached) }
+    } catch (e) {
+      if (e?.name !== 'AbortError' && diagAlive.current) setDiagErr(e?.message || '诊断失败，请稍后重试')
+    } finally {
+      if (diagAlive.current) { setDiagBusy(false); diagAbort.current = null }
+    }
+  }
+  function stopDiag() {
+    try { diagAbort.current?.abort() } catch { /* ignore */ }
+    setDiagBusy(false)
+  }
+
   return (
     <div className="view stats-view">
       <header className="view-header">
@@ -146,6 +201,47 @@ export default function StatsView() {
           {[0, 1, 2, 3, 4].map((l) => <i key={l} className={`heat-cell lv${l}`} />)}
           <span>多</span>
         </div>
+      </section>
+
+      {/* 学习诊断：本地规则 + 可选 AI 解读 */}
+      <section className="panel diag-panel">
+        <div className="panel-head">
+          <div className="panel-title"><ClipboardList size={17} /> 学习诊断</div>
+          <span className="panel-hint">本地统计 · 不联网</span>
+        </div>
+        <p className="model-note">根据当前词库的学习记录自动生成建议；只有点击「AI 深度诊断」才会发送汇总统计。</p>
+        <div className="overview-grid diag-grid">
+          <div><span>已学词</span><strong>{diag.studied}</strong></div>
+          <div><span>难词</span><strong>{diag.weakCount}</strong></div>
+          <div><span>今日待复习</span><strong>{diag.dueNow}</strong></div>
+          <div><span>近 7 天正确率</span><strong>{diag.last7.total ? `${diag.last7.accuracy}%` : '—'}</strong></div>
+        </div>
+        {diag.weakTop.length > 0 && (
+          <div className="diag-weak"><b>重点难词：</b>{diag.weakTop.map((x) => `${x.w}${x.meaning ? `（${x.meaning}）` : ''}`).join(' · ')}</div>
+        )}
+        <ul className="diag-suggest">
+          {diag.suggestions.map((sug, i) => <li key={i}>{sug}</li>)}
+        </ul>
+        <div className="diag-ai-row">
+          {aiReady ? (
+            <>
+              <button className="mini-btn primary" onClick={() => runDiag(diagText !== '')} disabled={diagBusy}>
+                <Sparkles size={13} /> {diagBusy ? '诊断中…' : diagText ? '重新诊断' : 'AI 深度诊断'}
+              </button>
+              {diagBusy && <button className="mini-btn" onClick={stopDiag}>停止</button>}
+              <span className="diag-ai-hint">仅发送上面的汇总统计与最多 8 个难词</span>
+            </>
+          ) : (
+            <span className="diag-ai-hint">在设置中启用 OpenAI 兼容服务后，可让 AI 基于上述汇总给出一周学习安排（只发送汇总统计与最多 8 个难词，不含账户与录音）。</span>
+          )}
+        </div>
+        {diagErr && <div className="ai-error">{diagErr}</div>}
+        {diagText && (
+          <div className="ai-panel diag-ai-box">
+            <div className="diag-ai-text">{cleanText(diagText)}</div>
+            <div className="ai-foot">{diagCached ? '已缓存 · ' : ''}由 {cfg.model || 'AI'} 生成 · 仅发送了汇总统计与最多 8 个难词</div>
+          </div>
+        )}
       </section>
 
       <section className="panel">

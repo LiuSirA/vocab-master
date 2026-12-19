@@ -1,11 +1,14 @@
 import React, { useState, useMemo } from 'react'
-import { Search, Star, Volume2, X, Filter, Check, CheckCheck } from 'lucide-react'
-import { useStore, store } from '../lib/store.js'
+import { Search, Star, Volume2, X, Filter, Check, CheckCheck, Sparkles, FileText, BookOpen } from 'lucide-react'
+import { useStore, store, todayStr } from '../lib/store.js'
 import { EXAMS, useExamData, parseExchange, filterByVersion } from '../lib/data.js'
-import { mastery } from '../lib/fsrs.js'
+import { mastery, isWeak } from '../lib/fsrs.js'
 import { speak } from '../lib/speech.js'
 import { toSpelling } from '../lib/spelling.js'
 import AiHelper from '../components/AiHelper.jsx'
+import BatchMnemonic from '../components/BatchMnemonic.jsx'
+import StoryModal from '../components/StoryModal.jsx'
+import { buildWorksheetHtml } from '../lib/worksheet.js'
 
 export default function WordbookView() {
   const state = useStore()
@@ -23,6 +26,8 @@ export default function WordbookView() {
   const [detail, setDetail] = useState(null)
   const [limit, setLimit] = useState(60)
   const [msg, setMsg] = useState('')
+  const [batchOpen, setBatchOpen] = useState(false)
+  const [storyOpen, setStoryOpen] = useState(false)
 
   const isK12 = exam?.group === 'k12'
 
@@ -45,6 +50,7 @@ export default function WordbookView() {
         if (status === 1) return m === 0
         if (status === 2) return m > 0 && m < 80
         if (status === 3) return m >= 80
+        if (status === 4) return isWeak(c)
         return true
       })
     }
@@ -52,6 +58,28 @@ export default function WordbookView() {
   }, [data, query, level, onlyFav, status, favorites, progress, version, examKey])
 
   const shown = filtered.slice(0, limit)
+  const weakAll = useMemo(() => (data?.words || []).filter((w) => isWeak(progress[w.w])), [data, progress])
+
+  // 错词专项练习单：优先用当前筛选结果（如「难词」筛选），否则用当前词库全部难词；在新窗口打开可打印预览
+  function makeWorksheet() {
+    const src = status === 4 ? filtered : weakAll
+    if (!src.length) {
+      setMsg('当前词库还没有难词，先去学习几轮或把易错词标出来')
+      setTimeout(() => setMsg(''), 2200)
+      return
+    }
+    const html = buildWorksheetHtml(src, { examName: exam?.full || '', dateStr: todayStr() })
+    let win = null
+    try { win = window.open('', '_blank') } catch { win = null }
+    if (!win) {
+      setMsg('浏览器拦截了新窗口，请允许弹窗后重试')
+      setTimeout(() => setMsg(''), 2200)
+      return
+    }
+    win.document.open()
+    win.document.write(html)
+    win.document.close()
+  }
 
   return (
     <div className="view wordbook-view">
@@ -111,12 +139,29 @@ export default function WordbookView() {
 
       <div className="filter-row">
         <div className="filter-chips">
-          {[[0, '全部状态'], [1, '未学习'], [2, '学习中'], [3, '已掌握']].map(([v, l]) => (
+          {[[0, '全部状态'], [1, '未学习'], [2, '学习中'], [3, '已掌握'], [4, '难词']].map(([v, l]) => (
             <button key={v} className={`f-chip ${status === v ? 'active' : ''}`} onClick={() => { setStatus(v); setLimit(60) }}>{l}</button>
           ))}
         </div>
         <div className="result-actions">
           <span className="result-count">{filtered.length} 条</span>
+          <button
+            className="batch-known-btn"
+            title="为当前筛选出的单词批量生成 AI 助记（最多 20 个，已缓存的自动跳过）"
+            disabled={filtered.length === 0}
+            onClick={() => setBatchOpen(true)}
+          ><Sparkles size={14} /> 批量助记</button>
+          <button
+            className="batch-known-btn"
+            title={`用${status === 4 ? '当前筛选的' : '当前词库的'}难词生成可打印练习单（看中文写单词 / 词义选择 / 例句填空，含答案）`}
+            onClick={makeWorksheet}
+          ><FileText size={14} /> 错词练习单</button>
+          <button
+            className="batch-known-btn"
+            title="用当前筛选的前几个词生成英文小故事（需在设置中配置 OpenAI 兼容服务）"
+            disabled={filtered.length < 2}
+            onClick={() => setStoryOpen(true)}
+          ><BookOpen size={14} /> 词串故事</button>
           <button
             className="batch-known-btn"
             title="把当前筛选出的单词全部标记为熟悉"
@@ -172,6 +217,8 @@ export default function WordbookView() {
       )}
 
       {detail && <WordModal word={detail} progress={progress[detail.w]} onClose={() => setDetail(null)} rate={state.settings.speechRate} />}
+      {batchOpen && <BatchMnemonic words={filtered} onClose={() => setBatchOpen(false)} />}
+      {storyOpen && <StoryModal words={filtered} onClose={() => setStoryOpen(false)} />}
     </div>
   )
 }

@@ -7,7 +7,11 @@ const LEGACY_KEY = 'cihai_vocab_state_v1'
 const ACCOUNTS_KEY = 'cihai_vocab_accounts_v1'
 const STATE_PREFIX = 'cihai_vocab_state_u1_'
 
-export const AI_DEFAULT = { provider: 'local', endpoint: '', apiKey: '', model: '' }
+export const AI_DEFAULT = {
+  provider: 'local', endpoint: '', apiKey: '', model: '',
+  // 助记风格（见 aiCore.AI_STYLES）、模型参数与练习增强开关
+  style: 'root', temperature: 0.6, timeoutSec: 30, systemPrompt: '', aiQuiz: false,
+}
 export const THEME_DEFAULT = 'auto'
 
 const DEFAULT_SETTINGS = {
@@ -35,7 +39,12 @@ const DEFAULT_STATE = {
   streak: { current: 0, last: '' },
   // 口语跟读记录：total 累计次数，best 最佳流畅度，days 每日次数
   speak: { total: 0, best: 0, days: {} },
+  // AI 结果缓存（仅 OpenAI 兼容服务生成的内容）：{ [key]: { t: 文本, u: 用量, at: 时间戳, p: 来源 } }
+  mnemonics: {},
 }
+
+const MNEMONIC_MAX = 300          // 本地保留上限（LRU 淘汰最旧）
+const MNEMONIC_BACKUP_MAX = 100   // 导出备份时只保留最近 100 条，避免备份文件过大
 
 export function todayStr() {
   const d = new Date()
@@ -61,7 +70,20 @@ function mergeState(parsed) {
     },
     streak: { ...base.streak, ...(parsed.streak || {}) },
     speak: { ...base.speak, ...(parsed.speak || {}), days: { ...(parsed.speak?.days || {}) } },
+    mnemonics: parsed.mnemonics && typeof parsed.mnemonics === 'object' && !Array.isArray(parsed.mnemonics)
+      ? { ...parsed.mnemonics }
+      : {},
   }
+}
+
+// 只保留最近 max 条缓存
+function capMnemonics(map, max) {
+  const keys = Object.keys(map || {})
+  if (keys.length <= max) return map || {}
+  keys.sort((a, b) => ((map[a]?.at || 0) - (map[b]?.at || 0)))
+  const out = {}
+  for (const k of keys.slice(keys.length - max)) out[k] = map[k]
+  return out
 }
 
 function safeParse(raw) {
@@ -81,6 +103,7 @@ function stateForBackup(st) {
       ...s.settings,
       ai: { ...AI_DEFAULT, ...(s.settings.ai || {}), apiKey: '' },
     },
+    mnemonics: capMnemonics(s.mnemonics, MNEMONIC_BACKUP_MAX),
   }
 }
 
@@ -545,6 +568,23 @@ export const store = {
   },
   updateAI(patch) {
     setState((s) => ({ ...s, settings: { ...s.settings, ai: { ...AI_DEFAULT, ...(s.settings.ai || {}), ...patch } } }))
+  },
+  /* ---------- AI 结果缓存（按 单词+服务+模型+风格 存取） ---------- */
+  getMnemonic(key) {
+    const e = (state.mnemonics || {})[key]
+    return e && e.t ? e : null
+  },
+  saveMnemonic(key, entry) {
+    setState((s) => {
+      const cur = { ...(s.mnemonics || {}), [key]: { ...entry, at: entry.at || Date.now() } }
+      return { ...s, mnemonics: capMnemonics(cur, MNEMONIC_MAX) }
+    })
+  },
+  clearMnemonics() {
+    setState((s) => ({ ...s, mnemonics: {} }))
+  },
+  mnemonicCount() {
+    return Object.keys(state.mnemonics || {}).length
   },
   // 记录一次口语跟读：记练习次数与流畅度，不写入 FSRS 记忆调度；
   // 有效跟读（有录音分析分数）同时计入每日目标与连续打卡（daily.speak 单独计数，不影响正确率口径）

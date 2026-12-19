@@ -22,6 +22,7 @@ export default function SettingsView() {
   const [pending, setPending] = useState(null)
   const [aiForm, setAiForm] = useState(() => ({ ...AI_DEFAULT, ...(state.settings.ai || {}) }))
   const [testState, setTestState] = useState({ status: 'idle', msg: '' })
+  const [cacheCount, setCacheCount] = useState(() => store.mnemonicCount())
 
   useEffect(() => {
     const load = () => setVoices(detectVoices())
@@ -92,15 +93,13 @@ export default function SettingsView() {
     const st = getAIStatus(cfg)
     if (!st.ok) { setTestState({ status: 'fail', msg: st.error }); return }
     setTestState({ status: 'testing', msg: '' })
-    const ctrl = new AbortController()
-    const timer = setTimeout(() => ctrl.abort(), 30000)
     try {
-      const text = await askAI({ word: { w: 'focus', t: ['v. 集中；n. 焦点'], ph: 'ˈfəʊkəs' }, config: cfg, signal: ctrl.signal })
-      setTestState({ status: 'ok', msg: `连接成功，返回 ${text.length} 字` })
+      // 超时与重试由 askAI 内部统一处理（沿用高级参数中的超时秒数）
+      const r = await askAI({ word: { w: 'focus', t: ['v. 集中；n. 焦点'], ph: 'ˈfəʊkəs' }, config: cfg })
+      const u = r.usage?.total ? (r.usage.estimated ? `，约 ${r.usage.total} tokens` : `，${r.usage.total} tokens`) : ''
+      setTestState({ status: 'ok', msg: `连接成功，返回 ${r.text.length} 字${u}` })
     } catch (e) {
-      setTestState({ status: 'fail', msg: e?.name === 'AbortError' ? '请求超时（30 秒）' : (e?.message || '连接失败') })
-    } finally {
-      clearTimeout(timer)
+      setTestState({ status: 'fail', msg: e?.name === 'AbortError' ? '已停止' : (e?.message || '连接失败') })
     }
   }
 
@@ -332,11 +331,70 @@ export default function SettingsView() {
                 连接本机模型需先启动服务并允许跨域：Ollama 设置环境变量 OLLAMA_ORIGINS=* 后重启；LM Studio 在服务设置中开启 CORS。
               </p>
             )}
+
+            <details className="ai-advanced">
+              <summary>高级参数与练习增强</summary>
+              <div className="ai-adv-grid">
+                <label className="field">
+                  <span>温度（0-2，越低越稳定）</span>
+                  <input
+                    className="text-input" type="number" min="0" max="2" step="0.1"
+                    value={aiForm.temperature} aria-label="温度"
+                    onChange={(e) => { const v = parseFloat(e.target.value); setAiForm({ ...aiForm, temperature: Number.isFinite(v) ? v : 0.6 }) }}
+                    onBlur={() => store.updateAI(aiForm)}
+                  />
+                </label>
+                <label className="field">
+                  <span>超时（秒，5-180）</span>
+                  <input
+                    className="text-input" type="number" min="5" max="180" step="5"
+                    value={aiForm.timeoutSec} aria-label="请求超时秒数"
+                    onChange={(e) => { const v = parseInt(e.target.value, 10); setAiForm({ ...aiForm, timeoutSec: Number.isFinite(v) ? v : 30 }) }}
+                    onBlur={() => store.updateAI(aiForm)}
+                  />
+                </label>
+              </div>
+              <label className="field">
+                <span>自定义提示词（追加到系统提示，最多 300 字）</span>
+                <textarea
+                  className="text-input ai-prompt-input" rows={2} maxLength={300}
+                  value={aiForm.systemPrompt || ''}
+                  placeholder="例如：例句尽量贴近考研阅读；谐音联想用普通话发音…"
+                  onChange={(e) => setAiForm({ ...aiForm, systemPrompt: e.target.value })}
+                  onBlur={() => store.updateAI(aiForm)}
+                />
+              </label>
+              <div className="ai-adv-toggle">
+                <div>
+                  <strong>练习模式 AI 干扰项</strong>
+                  <span>词义选择练习用 AI 生成更贴近的干扰项；仅在已配置 OpenAI 兼容服务时生效，失败自动回退本地干扰项。不影响水平评测。</span>
+                </div>
+                <button
+                  className={`toggle ${aiForm.aiQuiz ? 'on' : ''}`}
+                  aria-label="练习模式 AI 干扰项"
+                  aria-pressed={!!aiForm.aiQuiz}
+                  onClick={() => patchAI({ aiQuiz: !aiForm.aiQuiz })}
+                ><span /></button>
+              </div>
+              <p className="setting-note ai-local-tip">
+                超时或网络失败会自动重试 1 次；已生成的内容按「单词 + 模型 + 风格」缓存，重复查看不再发起请求。修改模型或自定义提示词后缓存自动失效。
+              </p>
+              <div className="ai-cache-row">
+                <span>已缓存 {cacheCount} 条 AI 结果（仅存在本机，导出备份时只保留最近 100 条）</span>
+                <button className="mini-btn" disabled={!cacheCount} onClick={() => { store.clearMnemonics(); setCacheCount(0); flash('已清除 AI 缓存') }}>清除缓存</button>
+              </div>
+            </details>
+          </div>
+        )}
+        {aiForm.provider === 'local' && cacheCount > 0 && (
+          <div className="ai-cache-row">
+            <span>已缓存 {cacheCount} 条 AI 结果（来自之前配置的 OpenAI 兼容服务）</span>
+            <button className="mini-btn" onClick={() => { store.clearMnemonics(); setCacheCount(0); flash('已清除 AI 缓存') }}>清除缓存</button>
           </div>
         )}
 
         <p className="setting-note ai-privacy">
-          隐私说明：只有点击「AI 助记」时，才会把该单词、释义与例句发送给所选服务；学习记录、口语录音等数据不会被发送。API Key 仅保存在本机浏览器。
+          隐私说明：只有你主动点击「AI 助记」「批量助记」「词串故事」「AI 深度诊断」时，才会把对应的单词、释义、例句或汇总统计发送给所选服务（本地离线引擎不联网）；学习记录、口语录音等其它数据不会被发送。API Key 仅保存在本机浏览器。
         </p>
       </section>
 
