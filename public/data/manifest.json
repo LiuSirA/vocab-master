@@ -1,0 +1,26 @@
+{
+  "cet4": {
+    "name": "四级",
+    "full": "大学英语四级",
+    "color": "#3b82f6",
+    "count": 3846
+  },
+  "cet6": {
+    "name": "六级",
+    "full": "大学英语六级",
+    "color": "#8b5cf6",
+    "count": 5406
+  },
+  "ielts": {
+    "name": "雅思",
+    "full": "IELTS 雅思",
+    "color": "#06b6d4",
+    "count": 5040
+  },
+  "toefl": {
+    "name": "托福",
+    "full": "TOEFL 托福",
+    "color": "#f59e0b",
+    "count": 6974
+  }
+}

@@ -1,0 +1,645 @@
+// 本地持久化存储（localStorage），完全离线，数据只存在用户设备
+// 多用户结构：账户列表（管理员/成员）+ 每个账户独立的学习状态
+import { useState, useEffect } from 'react'
+import { mastery, isWeak } from './fsrs.js'
+
+const LEGACY_KEY = 'cihai_vocab_state_v1'
+const ACCOUNTS_KEY = 'cihai_vocab_accounts_v1'
+const STATE_PREFIX = 'cihai_vocab_state_u1_'
+
+export const AI_DEFAULT = { provider: 'local', endpoint: '', apiKey: '', model: '' }
+export const THEME_DEFAULT = 'auto'
+
+const DEFAULT_SETTINGS = {
+  dailyGoal: 30,
+  speechRate: 0.85,
+  autoPlayAudio: true,
+  accentMode: 'auto',
+  spellingMode: 'as-is',
+  theme: THEME_DEFAULT,
+  ai: { ...AI_DEFAULT },
+}
+
+const DEFAULT_STATE = {
+  activeExam: 'cet4',
+  // 每个考试的倒计时日期
+  examDates: {},
+  // 每个考试的学习记录: { [word]: { stability, difficulty, reps, lapses, due, last, interval } }
+  progress: {},
+  // 收藏: { [exam]: [word,...] }
+  favorites: {},
+  // 每日统计: { 'YYYY-MM-DD': { new: n, review: n, correct: n, total: n } }
+  daily: {},
+  settings: { ...DEFAULT_SETTINGS, ai: { ...AI_DEFAULT } },
+  // 连续打卡
+  streak: { current: 0, last: '' },
+  // 口语跟读记录：total 累计次数，best 最佳流畅度，days 每日次数
+  speak: { total: 0, best: 0, days: {} },
+}
+
+export function todayStr() {
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+function defaultState() {
+  return structuredClone(DEFAULT_STATE)
+}
+
+// 兼容旧数据 / 缺省字段的合并
+function mergeState(parsed) {
+  if (!parsed || typeof parsed !== 'object') return defaultState()
+  const s = parsed.settings || {}
+  const base = defaultState()
+  return {
+    ...base,
+    ...parsed,
+    settings: {
+      ...base.settings,
+      ...s,
+      ai: { ...AI_DEFAULT, ...(s.ai || {}) },
+    },
+    streak: { ...base.streak, ...(parsed.streak || {}) },
+    speak: { ...base.speak, ...(parsed.speak || {}), days: { ...(parsed.speak?.days || {}) } },
+  }
+}
+
+function safeParse(raw) {
+  try { return JSON.parse(raw) } catch { return null }
+}
+
+function uid() {
+  return 'u' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7)
+}
+
+// 导出备份前去掉 API Key，避免分享备份文件时泄露密钥（导入后需重新填写）
+function stateForBackup(st) {
+  const s = mergeState(st)
+  return {
+    ...s,
+    settings: {
+      ...s.settings,
+      ai: { ...AI_DEFAULT, ...(s.settings.ai || {}), apiKey: '' },
+    },
+  }
+}
+
+/* ======================= 账户 ======================= */
+
+function normalizeAccounts(obj) {
+  const users = Array.isArray(obj?.users) ? obj.users.filter((u) => u && u.id) : []
+  if (users.length === 0) return null
+  const clean = users.map((u) => ({
+    id: String(u.id),
+    name: String(u.name || '未命名').slice(0, 16),
+    role: u.role === 'admin' ? 'admin' : 'member',
+    emoji: u.emoji || (u.role === 'admin' ? '👑' : '🙂'),
+    pin: u.pin ? String(u.pin).slice(0, 6) : '',
+    createdAt: u.createdAt || Date.now(),
+  }))
+  // 至少保证有一个管理员
+  if (!clean.some((u) => u.role === 'admin')) clean[0].role = 'admin'
+  const activeId = clean.some((u) => u.id === obj.activeId) ? obj.activeId : clean[0].id
+  return { version: 1, activeId, users: clean }
+}
+
+function loadAccounts() {
+  try {
+    const raw = localStorage.getItem(ACCOUNTS_KEY)
+    if (raw) {
+      const acc = normalizeAccounts(safeParse(raw))
+      if (acc) return acc
+    }
+  } catch { /* ignore */ }
+
+  // 首次启动（或从旧版单用户升级）：把旧数据迁移为管理员账户
+  const id = uid()
+  const acc = {
+    version: 1,
+    activeId: id,
+    users: [{ id, name: '我', role: 'admin', emoji: '👑', pin: '', createdAt: Date.now() }],
+  }
+  try {
+    const legacy = localStorage.getItem(LEGACY_KEY)
+    if (legacy) {
+      localStorage.setItem(STATE_PREFIX + id, legacy)
+      localStorage.removeItem(LEGACY_KEY)
+    }
+    localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(acc))
+  } catch (e) { console.warn('账户初始化失败', e) }
+  return acc
+}
+
+function persistAccounts() {
+  try {
+    localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(accounts))
+  } catch (e) { console.warn('账户保存失败', e) }
+}
+
+function loadUserState(id) {
+  try {
+    const raw = localStorage.getItem(STATE_PREFIX + id)
+    if (!raw) return defaultState()
+    return mergeState(JSON.parse(raw))
+  } catch {
+    return defaultState()
+  }
+}
+
+let accounts = loadAccounts()
+let activeId = accounts.activeId
+if (!accounts.users.some((u) => u.id === activeId)) {
+  activeId = accounts.users[0].id
+  accounts.activeId = activeId
+}
+let state = loadUserState(activeId)
+let quotaWarned = false
+
+function saveStateFor(id, next) {
+  try {
+    localStorage.setItem(STATE_PREFIX + id, JSON.stringify(next))
+    return true
+  } catch (e) {
+    console.warn('存储失败', e)
+    if (!quotaWarned) {
+      quotaWarned = true
+      setTimeout(() => {
+        try { window.alert('本机存储空间不足，本次修改可能未保存。请先在「设置 → 数据管理」导出备份，再清理不需要的账户或浏览器数据。') } catch { /* ignore */ }
+      }, 0)
+    }
+    return false
+  }
+}
+
+function save(stateObj) {
+  return saveStateFor(activeId, stateObj)
+}
+
+// 全局单例状态（用订阅模式驱动 React 更新）
+const listeners = new Set()
+
+function notify() {
+  listeners.forEach((l) => l(state))
+}
+
+function setState(updater) {
+  const next = typeof updater === 'function' ? updater(state) : updater
+  state = next
+  save(state)
+  notify()
+}
+
+export function useStore() {
+  const [, force] = useState(0)
+  useEffect(() => {
+    const l = () => force((x) => x + 1)
+    listeners.add(l)
+    return () => listeners.delete(l)
+  }, [])
+  return state
+}
+
+function currentUser() {
+  return accounts.users.find((u) => u.id === activeId) || accounts.users[0]
+}
+
+function isAdmin() {
+  return currentUser()?.role === 'admin'
+}
+
+function getUserState(id) {
+  if (id === activeId) return state
+  return loadUserState(id)
+}
+
+// 账户学习情况汇总（供家长管理面板使用）
+function summarize(st, examKeySet) {
+  let studied = 0, mastered = 0, weak = 0
+  const perExam = []
+  for (const [exam, cards] of Object.entries(st.progress || {})) {
+    let es = 0, em = 0, ew = 0
+    for (const card of Object.values(cards || {})) {
+      if (!card || !card.reps) continue
+      es++
+      if (mastery(card) >= 80) em++
+      if (isWeak(card)) ew++
+    }
+    studied += es; mastered += em; weak += ew
+    perExam.push({ exam, studied: es, mastered: em, weak: ew })
+  }
+  perExam.sort((a, b) => b.studied - a.studied)
+  let correct = 0, total = 0, activeDays = 0, lastDate = ''
+  for (const [d, rec] of Object.entries(st.daily || {})) {
+    correct += rec.correct || 0
+    total += rec.total || 0
+    if ((rec.total || 0) > 0 || (rec.speak || 0) > 0) {
+      activeDays++
+      if (d > lastDate) lastDate = d
+    }
+  }
+  const today = st.daily?.[todayStr()] || { new: 0, review: 0, speak: 0, total: 0, correct: 0 }
+  return {
+    studied, mastered, weak, correct, total,
+    accuracy: total ? Math.round((correct / total) * 100) : 0,
+    activeDays, lastDate, today,
+    goal: st.settings?.dailyGoal || 30,
+    streak: st.streak?.current || 0,
+    activeExam: st.activeExam || 'cet4',
+    perExam,
+    daily: st.daily || {},
+  }
+}
+
+// 备份文件校验
+export function classifyBackup(data) {
+  if (!data || typeof data !== 'object') return null
+  if (data.app === 'cihai-vocab' && data.kind === 'full-backup' && Array.isArray(data.accounts?.users)) {
+    return { kind: 'full', users: data.accounts.users.length, exportedAt: data.exportedAt }
+  }
+  if (data.app === 'cihai-vocab' && data.kind === 'user-backup' && data.state) {
+    return { kind: 'user', name: data.user?.name || '未命名', exportedAt: data.exportedAt, state: data.state }
+  }
+  // 旧版单账户备份（直接是 state 对象）
+  if (data.progress || data.settings || data.daily) {
+    return { kind: 'user', name: '旧版备份', exportedAt: null, state: data, legacy: true }
+  }
+  return null
+}
+
+export const store = {
+  get: () => state,
+  set: setState,
+
+  /* ---------- 账户相关 ---------- */
+  getUsers: () => accounts.users.map((u) => ({ ...u })),
+  getActiveId: () => activeId,
+  getActiveUser: () => ({ ...currentUser() }),
+  isAdmin,
+
+  switchUser(id, pin) {
+    const u = accounts.users.find((x) => x.id === id)
+    if (!u) return { ok: false, error: '账户不存在' }
+    if (u.pin && u.pin !== String(pin ?? '')) return { ok: false, error: 'PIN 码不正确' }
+    if (id === activeId) return { ok: true }
+    activeId = id
+    accounts.activeId = id
+    persistAccounts()
+    state = loadUserState(id)
+    notify()
+    return { ok: true }
+  },
+
+  addUser({ name, role = 'member', emoji = '🙂', pin = '' }) {
+    if (!isAdmin()) return { ok: false, error: '仅管理员可添加账户' }
+    const nm = String(name || '').trim()
+    if (!nm) return { ok: false, error: '请输入账户名称' }
+    if (accounts.users.some((u) => u.name === nm)) return { ok: false, error: '已存在同名账户' }
+    if (accounts.users.length >= 20) return { ok: false, error: '最多支持 20 个账户' }
+    const user = {
+      id: uid(), name: nm.slice(0, 16),
+      role: role === 'admin' ? 'admin' : 'member',
+      emoji: emoji || '🙂',
+      pin: pin ? String(pin).replace(/\D/g, '').slice(0, 6) : '',
+      createdAt: Date.now(),
+    }
+    accounts.users.push(user)
+    persistAccounts()
+    saveStateFor(user.id, defaultState())
+    notify()
+    return { ok: true, user }
+  },
+
+  updateUser(id, patch) {
+    const u = accounts.users.find((x) => x.id === id)
+    if (!u) return { ok: false, error: '账户不存在' }
+    if (id !== activeId && !isAdmin()) return { ok: false, error: '仅管理员可修改其他账户' }
+    const next = { ...u }
+    if (patch.name !== undefined) {
+      const nm = String(patch.name).trim().slice(0, 16)
+      if (!nm) return { ok: false, error: '名称不能为空' }
+      if (accounts.users.some((x) => x.id !== id && x.name === nm)) return { ok: false, error: '已存在同名账户' }
+      next.name = nm
+    }
+    if (patch.emoji !== undefined) next.emoji = patch.emoji || next.emoji
+    if (patch.pin !== undefined) next.pin = String(patch.pin).replace(/\D/g, '').slice(0, 6)
+    if (patch.role !== undefined) {
+      const role = patch.role === 'admin' ? 'admin' : 'member'
+      if (role === 'member' && u.role === 'admin' && accounts.users.filter((x) => x.role === 'admin').length <= 1) {
+        return { ok: false, error: '至少需要保留一个管理员账户' }
+      }
+      next.role = role
+    }
+    Object.assign(u, next)
+    persistAccounts()
+    notify()
+    return { ok: true }
+  },
+
+  removeUser(id) {
+    if (!isAdmin()) return { ok: false, error: '仅管理员可删除账户' }
+    const u = accounts.users.find((x) => x.id === id)
+    if (!u) return { ok: false, error: '账户不存在' }
+    if (id === activeId) return { ok: false, error: '不能删除当前正在使用的账户，请先切换到其他账户' }
+    if (u.role === 'admin' && accounts.users.filter((x) => x.role === 'admin').length <= 1) {
+      return { ok: false, error: '至少需要保留一个管理员账户' }
+    }
+    accounts.users = accounts.users.filter((x) => x.id !== id)
+    persistAccounts()
+    try { localStorage.removeItem(STATE_PREFIX + id) } catch { /* ignore */ }
+    notify()
+    return { ok: true }
+  },
+
+  // 清空某账户的学习数据（保留账户本身与设置外的学习记录）
+  resetUserData(id) {
+    if (id !== activeId && !isAdmin()) return { ok: false, error: '仅管理员可操作' }
+    if (!accounts.users.some((x) => x.id === id)) return { ok: false, error: '账户不存在' }
+    if (id === activeId) {
+      state = defaultState()
+      save(state)
+      notify()
+    } else {
+      try { localStorage.removeItem(STATE_PREFIX + id) } catch { /* ignore */ }
+    }
+    return { ok: true }
+  },
+
+  getUserSummary(id) {
+    return summarize(getUserState(id))
+  },
+
+  /* ---------- 备份 / 恢复 ---------- */
+  buildUserBackup() {
+    const u = currentUser()
+    return {
+      app: 'cihai-vocab',
+      kind: 'user-backup',
+      version: 2,
+      exportedAt: new Date().toISOString(),
+      user: { name: u.name, emoji: u.emoji },
+      state: stateForBackup(state),
+    }
+  },
+
+  buildUserBackupFor(id) {
+    const u = accounts.users.find((x) => x.id === id)
+    if (!u) return null
+    return {
+      app: 'cihai-vocab',
+      kind: 'user-backup',
+      version: 2,
+      exportedAt: new Date().toISOString(),
+      user: { name: u.name, emoji: u.emoji },
+      state: stateForBackup(id === activeId ? state : loadUserState(id)),
+    }
+  },
+
+  buildFullBackup() {
+    const states = {}
+    for (const u of accounts.users) {
+      states[u.id] = stateForBackup(u.id === activeId ? state : loadUserState(u.id))
+    }
+    return {
+      app: 'cihai-vocab',
+      kind: 'full-backup',
+      version: 2,
+      exportedAt: new Date().toISOString(),
+      accounts: structuredClone(accounts),
+      states,
+    }
+  },
+
+  // 恢复单账户备份：mode='overwrite' 覆盖当前账户；mode='new' 新建独立账户
+  restoreUserBackup(data, mode = 'overwrite') {
+    const info = classifyBackup(data)
+    if (!info || info.kind !== 'user') return { ok: false, error: '不是有效的账户备份文件' }
+    const nextState = mergeState(info.state)
+    if (mode === 'new') {
+      const baseName = (info.name || '恢复账户').replace(/（恢复）$/, '').slice(0, 12)
+      let name = `${baseName}（恢复）`
+      let n = 2
+      while (accounts.users.some((u) => u.name === name)) { name = `${baseName}（恢复${n++}）` }
+      const user = {
+        id: uid(), name: name.slice(0, 16), role: 'member', emoji: info.state?.userEmoji || '📦',
+        pin: '', createdAt: Date.now(),
+      }
+      accounts.users.push(user)
+      persistAccounts()
+      saveStateFor(user.id, nextState)
+      notify()
+      return { ok: true, userId: user.id, name: user.name }
+    }
+    state = nextState
+    save(state)
+    notify()
+    return { ok: true }
+  },
+
+  // 恢复全量备份：覆盖本机全部账户与数据
+  restoreFullBackup(data) {
+    const info = classifyBackup(data)
+    if (!info || info.kind !== 'full') return { ok: false, error: '不是有效的全量备份文件' }
+    const acc = normalizeAccounts({ ...data.accounts, activeId: data.accounts?.activeId })
+    if (!acc) return { ok: false, error: '备份中的账户数据已损坏' }
+    const states = data.states || {}
+    // 待写入内容先全部序列化好，避免写到一半才失败
+    const pending = acc.users.map((u) => [STATE_PREFIX + u.id, JSON.stringify(mergeState(states[u.id]))])
+    pending.push([ACCOUNTS_KEY, JSON.stringify(acc)])
+    // 记录旧数据用于失败回滚：删旧→写新中途失败时不能丢失原账户数据
+    const backup = new Map()
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i)
+        if (k && (k.startsWith(STATE_PREFIX) || k === ACCOUNTS_KEY)) backup.set(k, localStorage.getItem(k))
+      }
+    } catch (e) {
+      return { ok: false, error: '读取本机存储失败' }
+    }
+    try {
+      const keep = new Set(pending.map(([k]) => k))
+      const stale = []
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i)
+        if (k && k.startsWith(STATE_PREFIX) && !keep.has(k)) stale.push(k)
+      }
+      for (const k of stale) localStorage.removeItem(k)
+      for (const [k, v] of pending) localStorage.setItem(k, v)
+    } catch (e) {
+      // 回滚：删除本次新增的键，恢复覆盖/删除前的旧键值
+      // 逐个键容错：某个键写不回（如仍受配额限制）不阻塞其余键的恢复；值未变的键跳过
+      let rollbackFailed = false
+      try {
+        const added = []
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i)
+          if (k && (k.startsWith(STATE_PREFIX) || k === ACCOUNTS_KEY) && !backup.has(k)) added.push(k)
+        }
+        for (const k of added) localStorage.removeItem(k)
+      } catch (e2) {
+        rollbackFailed = true
+        console.warn('恢复回滚失败（清理新增键）', e2)
+      }
+      for (const [k, v] of backup) {
+        if (v == null) continue
+        try {
+          if (localStorage.getItem(k) !== v) localStorage.setItem(k, v)
+        } catch (e2) {
+          rollbackFailed = true
+          console.warn('恢复回滚失败（恢复键 ' + k + '）', e2)
+        }
+      }
+      console.warn('恢复失败', e)
+      return {
+        ok: false,
+        error: rollbackFailed
+          ? '写入本机存储失败（可能空间不足），部分旧数据未能恢复'
+          : '写入本机存储失败（可能空间不足），已恢复原数据',
+      }
+    }
+    accounts = acc
+    activeId = acc.activeId
+    state = loadUserState(activeId)
+    notify()
+    return { ok: true, activeId }
+  },
+
+  /* ---------- 学习进度 ---------- */
+  // 更新某个考试的复习进度
+  setProgress(exam, word, card) {
+    setState((s) => ({
+      ...s,
+      progress: {
+        ...s.progress,
+        [exam]: { ...(s.progress[exam] || {}), [word]: card },
+      },
+    }))
+  },
+  // 批量更新进度
+  setProgressBatch(exam, updates) {
+    setState((s) => ({
+      ...s,
+      progress: {
+        ...s.progress,
+        [exam]: { ...(s.progress[exam] || {}), ...updates },
+      },
+    }))
+  },
+  getProgress(exam) {
+    return state.progress[exam] || {}
+  },
+  setActiveExam(exam) {
+    setState((s) => ({ ...s, activeExam: exam }))
+  },
+  setExamDate(exam, date) {
+    setState((s) => ({ ...s, examDates: { ...s.examDates, [exam]: date } }))
+  },
+  toggleFavorite(exam, word) {
+    setState((s) => {
+      const list = s.favorites[exam] || []
+      const next = list.includes(word) ? list.filter((w) => w !== word) : [...list, word]
+      return { ...s, favorites: { ...s.favorites, [exam]: next } }
+    })
+  },
+  updateSettings(patch) {
+    setState((s) => ({ ...s, settings: { ...s.settings, ...patch } }))
+  },
+  updateAI(patch) {
+    setState((s) => ({ ...s, settings: { ...s.settings, ai: { ...AI_DEFAULT, ...(s.settings.ai || {}), ...patch } } }))
+  },
+  // 记录一次口语跟读：记练习次数与流畅度，不写入 FSRS 记忆调度；
+  // 有效跟读（有录音分析分数）同时计入每日目标与连续打卡（daily.speak 单独计数，不影响正确率口径）
+  recordSpeak(score) {
+    const today = todayStr()
+    const valid = typeof score === 'number' && Number.isFinite(score)
+    setState((s) => {
+      const prev = s.speak || { total: 0, best: 0, days: {} }
+      const sc = Math.max(0, Math.min(100, Number(score) || 0))
+      const next = {
+        ...s,
+        speak: {
+          total: (prev.total || 0) + 1,
+          best: Math.max(prev.best || 0, sc),
+          days: { ...(prev.days || {}), [today]: ((prev.days || {})[today] || 0) + 1 },
+        },
+      }
+      if (!valid) return next
+      const d = s.daily?.[today] || { new: 0, review: 0, correct: 0, total: 0 }
+      const nd = {
+        new: d.new || 0,
+        review: d.review || 0,
+        correct: d.correct || 0,
+        total: d.total || 0,
+        speak: (d.speak || 0) + 1,
+      }
+      let streak = s.streak || { current: 0, last: '' }
+      if (streak.last !== today) {
+        const yesterday = new Date(Date.now() - DAY)
+        const ys = `${yesterday.getFullYear()}-${String(yesterday.getMonth() + 1).padStart(2, '0')}-${String(yesterday.getDate()).padStart(2, '0')}`
+        streak = { current: streak.last === ys ? streak.current + 1 : 1, last: today }
+      }
+      return { ...next, daily: { ...(s.daily || {}), [today]: nd }, streak }
+    })
+  },
+  // 记录一次学习行为
+  recordStudy({ type, correct }) {
+    const today = todayStr()
+    setState((s) => {
+      const d = s.daily[today] || { new: 0, review: 0, correct: 0, total: 0 }
+      const nd = {
+        new: d.new + (type === 'new' ? 1 : 0),
+        review: d.review + (type === 'review' ? 1 : 0),
+        correct: d.correct + (correct ? 1 : 0),
+        total: d.total + 1,
+      }
+      // 更新连续打卡
+      let streak = s.streak
+      if (streak.last !== today) {
+        const yesterday = new Date(Date.now() - DAY)
+        const ys = `${yesterday.getFullYear()}-${String(yesterday.getMonth() + 1).padStart(2, '0')}-${String(yesterday.getDate()).padStart(2, '0')}`
+        streak = {
+          current: streak.last === ys ? streak.current + 1 : 1,
+          last: today,
+        }
+      }
+      return { ...s, daily: { ...s.daily, [today]: nd }, streak }
+    })
+  },
+  // 标记单词为"已熟悉/已掌握"（跳过学习队列）
+  markKnown(exam, words) {
+    const list = Array.isArray(words) ? words : [words]
+    setState((s) => {
+      const cur = s.progress[exam] || {}
+      const updates = {}
+      const now = Date.now()
+      for (const w of list) {
+        updates[w] = {
+          stability: 60, difficulty: 2, reps: 3, lapses: 0,
+          due: now + 60 * 86400000, last: now, interval: 60, known: true,
+        }
+      }
+      return { ...s, progress: { ...s.progress, [exam]: { ...cur, ...updates } } }
+    })
+  },
+  // 取消熟悉标记（恢复为未学习）
+  unmarkKnown(exam, words) {
+    const list = Array.isArray(words) ? words : [words]
+    setState((s) => {
+      const cur = { ...(s.progress[exam] || {}) }
+      for (const w of list) delete cur[w]
+      return { ...s, progress: { ...s.progress, [exam]: cur } }
+    })
+  },
+  resetExam(exam) {
+    setState((s) => {
+      const progress = { ...s.progress }
+      delete progress[exam]
+      const favorites = { ...s.favorites }
+      delete favorites[exam]
+      const examDates = { ...s.examDates }
+      delete examDates[exam]
+      return { ...s, progress, favorites, examDates }
+    })
+  },
+}
+
+const DAY = 86400000

@@ -1,0 +1,78 @@
+import React, { useState, useEffect } from 'react'
+import { Home, BookOpen, Library, BarChart3, Gauge, Settings as SettingsIcon } from 'lucide-react'
+import { useStore, store } from './lib/store.js'
+import HomeView from './views/HomeView.jsx'
+import StudyView from './views/StudyView.jsx'
+import WordbookView from './views/WordbookView.jsx'
+import StatsView from './views/StatsView.jsx'
+import AssessmentView from './views/AssessmentView.jsx'
+import SettingsView from './views/SettingsView.jsx'
+
+const TABS = [
+  { key: 'home', label: '首页', icon: Home },
+  { key: 'study', label: '学习', icon: BookOpen },
+  { key: 'wordbook', label: '词库', icon: Library },
+  { key: 'assess', label: '评测', icon: Gauge },
+  { key: 'stats', label: '统计', icon: BarChart3 },
+  { key: 'settings', label: '设置', icon: SettingsIcon },
+]
+
+export default function App() {
+  const state = useStore()
+  const activeId = store.getActiveId()
+  const [tab, setTab] = useState('home')
+  // 从首页快捷入口进入学习页时指定模式（如 'speak' 口语跟读）
+  const [studyInit, setStudyInit] = useState(null)
+  const theme = state.settings.theme || 'auto'
+
+  function go(key, mode) {
+    setStudyInit(key === 'study' && typeof mode === 'string' ? mode : null)
+    setTab(key)
+  }
+
+  // 主题：light / dark / auto（跟随系统）
+  useEffect(() => {
+    const mq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null
+    const apply = () => {
+      const resolved = theme === 'auto' ? (mq?.matches ? 'dark' : 'light') : theme === 'dark' ? 'dark' : 'light'
+      document.documentElement.dataset.theme = resolved
+      const meta = document.querySelector('meta[name="theme-color"]')
+      if (meta) meta.setAttribute('content', resolved === 'dark' ? '#0b1222' : '#f1f5f9')
+    }
+    apply()
+    if (mq?.addEventListener) mq.addEventListener('change', apply)
+    return () => { if (mq?.removeEventListener) mq.removeEventListener('change', apply) }
+  }, [theme])
+
+  // 切换账户后回到首页，并重新挂载各视图（清空视图内的临时状态）
+  useEffect(() => { setTab('home') }, [activeId])
+
+  return (
+    <div className="app">
+      <main className="main-content" key={activeId}>
+        {tab === 'home' && <HomeView onNavigate={go} />}
+        {tab === 'study' && <StudyView initialMode={studyInit} onConsumedInitialMode={() => setStudyInit(null)} />}
+        {tab === 'wordbook' && <WordbookView onNavigate={go} />}
+        {tab === 'assess' && <AssessmentView />}
+        {tab === 'stats' && <StatsView />}
+        {tab === 'settings' && <SettingsView />}
+      </main>
+
+      <nav className="bottom-nav">
+        {TABS.map((t) => {
+          const Icon = t.icon
+          return (
+            <button
+              key={t.key}
+              className={`nav-item ${tab === t.key ? 'active' : ''}`}
+              onClick={() => go(t.key)}
+            >
+              <Icon size={21} strokeWidth={tab === t.key ? 2.4 : 1.9} />
+              <span>{t.label}</span>
+            </button>
+          )
+        })}
+      </nav>
+    </div>
+  )
+}

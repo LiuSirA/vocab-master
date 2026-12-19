@@ -1,0 +1,5 @@
+node_modules/
+dist/
+*.zip
+tests/__pycache__/
+*.pyc
