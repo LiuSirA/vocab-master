@@ -63,6 +63,53 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
         pass
 
 
+def make_auth_handler(port_b, seen):
+    class AuthHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            if self.path == '/redir':
+                self.send_response(302)
+                self.send_header('Location', f'http://127.0.0.1:{port_b}/target.xml')
+                self.end_headers()
+                return
+            if self.path != '/auth.xml':
+                self.send_response(404)
+                self.end_headers()
+                return
+            seen.append({k.lower(): v for k, v in self.headers.items()})
+            if self.headers.get('Authorization') != 'Bearer secret-token' or self.headers.get('Cookie') != 'sid=abc123':
+                self.send_response(401)
+                self.send_header('WWW-Authenticate', 'Bearer')
+                self.end_headers()
+                self.wfile.write(b'unauthorized')
+                return
+            data = RSS.encode('utf-8')
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/rss+xml; charset=utf-8')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+    return AuthHandler
+
+
+def make_target_handler(seen):
+    class TargetHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            seen.append({k.lower(): v for k, v in self.headers.items()})
+            data = RSS.encode('utf-8')
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/rss+xml; charset=utf-8')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+    return TargetHandler
+
+
 COMMERCIAL = '''<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0"><channel>
   <title>Daily Example</title>
@@ -160,6 +207,72 @@ with tempfile.TemporaryDirectory() as td:
         # 无参数错误提示
         r = run([])
         check('无订阅源时返回用法提示（退出码 2）', r.returncode == 2 and '--feed' in (r.stdout + r.stderr), r.returncode)
+
+        # 登录态 / 个人 Token 订阅：feeds[].headers（Authorization / Cookie）
+        seen_auth = []
+        seen_redirect = []
+        target_srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), make_target_handler(seen_redirect))
+        port_b = target_srv.server_address[1]
+        threading.Thread(target=target_srv.serve_forever, daemon=True).start()
+        auth_srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), make_auth_handler(port_b, seen_auth))
+        port_a = auth_srv.server_address[1]
+        threading.Thread(target=auth_srv.serve_forever, daemon=True).start()
+        try:
+            personal_cfg = {
+                'outputs': [
+                    {
+                        'out': 'personal.json', 'section': 'news', 'merge': True,
+                        'feeds': [
+                            {
+                                'url': f'http://127.0.0.1:{port_a}/auth.xml', 'source': 'Private Feed', 'license': 'personal',
+                                'limit': 5,
+                                'headers': {
+                                    'Authorization': 'Bearer secret-token',
+                                    'Cookie': 'sid=abc123',
+                                    'X-Test': 'ok\r\nX-Injected: 1',
+                                },
+                            },
+                            {
+                                'url': f'http://127.0.0.1:{port_a}/auth.xml', 'source': 'Private Feed', 'license': 'personal',
+                                'limit': 5,
+                            },
+                        ],
+                    },
+                    {
+                        'out': 'redirect.json', 'section': 'news', 'merge': True,
+                        'feeds': [
+                            {
+                                'url': f'http://127.0.0.1:{port_a}/redir', 'source': 'Redirect Feed', 'license': 'personal',
+                                'limit': 5,
+                                'headers': {'Authorization': 'Bearer redirect-secret', 'Cookie': 'sid=redirect'},
+                            },
+                        ],
+                    },
+                ],
+            }
+            (td / 'personal_cfg.json').write_text(json.dumps(personal_cfg, ensure_ascii=False), encoding='utf-8')
+            r = run(['--config', str(td / 'personal_cfg.json')])
+            p_out = td / 'personal.json'
+            pdata = json.loads(p_out.read_text(encoding='utf-8')) if p_out.exists() else {}
+            check('带请求头的订阅源抓取成功（Authorization + Cookie）',
+                  r.returncode == 0 and len(pdata.get('articles', [])) == 2 and pdata.get('stats', {}).get('feedsOk') == 1,
+                  (r.stdout + r.stderr).strip()[-140:])
+            check('缺少凭据的订阅源 401 失败但不影响其它源与输出组',
+                  pdata.get('stats', {}).get('feedsFail') == 1 and 'HTTP 401（需要登录态或凭据已失效' in r.stderr,
+                  pdata.get('stats'))
+            check('请求头含 CR/LF 被丢弃且不注入额外头',
+                  '格式无效' in r.stderr and seen_auth and 'x-injected' not in seen_auth[-1] and 'x-test' not in seen_auth[-1],
+                  seen_auth[-1] if seen_auth else None)
+            check('日志不泄露凭据（输出文件不含 token/cookie 除外配置）', 'secret-token' not in (r.stdout + r.stderr))
+            rdata = json.loads((td / 'redirect.json').read_text(encoding='utf-8')) if (td / 'redirect.json').exists() else {}
+            check('跨域名重定向仍可抓取文章', len(rdata.get('articles', [])) == 2, rdata.get('stats'))
+            rh = seen_redirect[0] if seen_redirect else {}
+            check('跨域名重定向剥离 Authorization / Cookie',
+                  bool(seen_redirect) and 'authorization' not in rh and 'cookie' not in rh and 'user-agent' in rh,
+                  {k: ('***' if k in ('authorization', 'cookie') else v) for k, v in rh.items()})
+        finally:
+            auth_srv.shutdown()
+            target_srv.shutdown()
     finally:
         srv.shutdown()
 

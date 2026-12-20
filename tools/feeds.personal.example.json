@@ -1,0 +1,25 @@
+{
+  "_说明": "登录态 / 个人 Token 订阅示例（该源默认 enabled:false，不会抓取）。仅用于你已合法订阅、能正常访问的 RSS/Atom 源；不需要账号密码，优先用订阅后台提供的个人 RSS 地址（URL 带 token），少数源才需要会话 Cookie / Authorization 请求头。配置含凭据：请放到 Web 根目录之外（例如 /volume1/private/vocab/feeds.personal.json）并 chmod 600，out 写绝对路径到 Web 目录；不要提交 git 或分享。token/Cookie 等同密码，失效后重新获取；不要用它绕过付费墙或抓取未授权内容。运行：python3 fetch_feeds.py --config /volume1/private/vocab/feeds.personal.json",
+  "outputs": [
+    {
+      "out": "/volume1/web/vocab/news.json",
+      "section": "news",
+      "merge": true,
+      "max": 60,
+      "feeds": [
+        {
+          "enabled": false,
+          "title": "我的付费订阅（个人 RSS）",
+          "url": "https://example.com/private-feed.xml",
+          "source": "Example News",
+          "license": "personal",
+          "limit": 5,
+          "headers": {
+            "Authorization": "Bearer YOUR_TOKEN_HERE",
+            "Cookie": "session=YOUR_SESSION_COOKIE"
+          }
+        }
+      ]
+    }
+  ]
+}

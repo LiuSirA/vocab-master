@@ -22,8 +22,13 @@
 定时任务（群晖/威联通 NAS，每天 07:30 抓取；配置与输出可放同目录）：
   30 7 * * * cd /volume1/web/vocab && /usr/bin/python3 fetch_feeds.py --config feeds.json >> fetch.log 2>&1
 
-配置示例见同目录 feeds.example.json（VOA/NASA 等）与 feeds.commercial.example.json（商业媒体官方 RSS，
-仅限个人学习，须逐源核实许可与条款）。脚本只抓取订阅源提供的内容，不绕过登录/付费墙/反爬。
+配置示例见同目录 feeds.example.json（VOA/NASA 等）、feeds.commercial.example.json（商业媒体官方 RSS，
+仅限个人学习，须逐源核实许可与条款）与 feeds.personal.example.json（登录态 / 个人 Token 订阅示例）。
+脚本只抓取订阅源提供的内容，不绕过登录/付费墙/反爬，也不做账号密码自动登录。
+
+登录态支持：配置中 feeds[].headers 可传自定义请求头（如 Authorization / Cookie），仅用于你已合法订阅、
+能正常访问的 RSS/Atom 源；凭据只存在于你的 NAS 配置文件（建议放 Web 根目录之外并 chmod 600）。
+跨域名重定向时脚本会自动剥离 Authorization / Cookie，避免把凭据带给第三方主机。
 
 版权：VOA Learning English 文本/音频属美国政府作品（公有领域），转载须注明 learningenglish.voanews.com；
 配图可能来自 AP/Reuters 等第三方，不在本脚本抓取范围内。其它来源请遵守各自许可，输出仅供个人学习。
@@ -38,6 +43,7 @@ import os
 import re
 import sys
 import time
+import urllib.error
 import urllib.request
 from html.parser import HTMLParser
 from urllib.parse import urlparse, urlunparse
@@ -50,6 +56,28 @@ VOA_FEEDS = [
 
 BLOCK_TAGS = {'p', 'div', 'section', 'article', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'ul', 'ol',
               'blockquote', 'tr', 'table', 'figure', 'figcaption', 'header', 'footer', 'pre'}
+
+# 凭据类请求头：跨域名重定向时剥离，避免泄露给第三方主机
+SENSITIVE_HEADERS = {'authorization', 'cookie', 'proxy-authorization'}
+HEADER_NAME_RE = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
+FORBIDDEN_HEADERS = {'host', 'content-length', 'transfer-encoding', 'connection'}
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """跨域名重定向时去掉 Authorization / Cookie 等凭据头。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is None:
+            return None
+        old_host = (urlparse(req.full_url).netloc or '').lower()
+        new_host = (urlparse(new.full_url).netloc or '').lower()
+        if old_host != new_host:
+            for attr in ('headers', 'unredirected_hdrs'):
+                hdrs = getattr(new, attr, None)
+                if isinstance(hdrs, dict):
+                    setattr(new, attr, {k: v for k, v in hdrs.items() if k.lower() not in SENSITIVE_HEADERS})
+        return new
 
 
 class _HTMLText(HTMLParser):
@@ -324,7 +352,7 @@ def parse_opml_text(text):
     return feeds
 
 
-def fetch_text(url, timeout=20):
+def fetch_text(url, timeout=20, headers=None):
     if url.startswith('file://'):
         path = urllib.request.url2pathname(urlparse(url).path)
         with open(path, 'rb') as f:
@@ -334,13 +362,49 @@ def fetch_text(url, timeout=20):
         'User-Agent': 'Mozilla/5.0 (compatible; CihaiVocabFeedFetcher/1.0; personal study)',
         'Accept': 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*',
     })
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        data = resp.read(5 * 1024 * 1024)
-        charset = resp.headers.get_content_charset() or 'utf-8'
+    for k, v in (headers or {}).items():
+        req.add_header(k, v)
+    opener = urllib.request.build_opener(_SafeRedirectHandler())
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            data = resp.read(5 * 1024 * 1024)
+            charset = resp.headers.get_content_charset() or 'utf-8'
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            raise ValueError(f'HTTP {e.code}（需要登录态或凭据已失效，请更新订阅源 / 请求头）') from None
+        raise ValueError(f'HTTP {e.code}') from None
+    except urllib.error.URLError as e:
+        raise ValueError(f'网络错误：{e.reason}') from None
     try:
         return data.decode(charset, errors='replace')
     except LookupError:
         return data.decode('utf-8', errors='replace')
+
+
+def clean_headers(raw, label=''):
+    """校验配置里的自定义请求头：拒绝 CR/LF 注入、Host/长度等敏感头；只返回合法键值。"""
+    if not raw:
+        return {}
+    if not isinstance(raw, dict):
+        print(f'[warn] {label or "订阅源"} 的 headers 需为对象，已忽略。', file=sys.stderr)
+        return {}
+    out = {}
+    for k, v in raw.items():
+        if not isinstance(k, str) or not isinstance(v, (str, int, float)):
+            continue
+        name = k.strip()
+        val = str(v).strip()
+        if not name or not HEADER_NAME_RE.match(name) or '\r' in val or '\n' in val:
+            print(f'[warn] {label or "订阅源"} 的请求头「{name[:20]}」格式无效，已忽略。', file=sys.stderr)
+            continue
+        if name.lower() in FORBIDDEN_HEADERS:
+            print(f'[warn] {label or "订阅源"} 的请求头「{name}」不允许在配置中设置，已忽略。', file=sys.stderr)
+            continue
+        if len(val) > 4096:
+            print(f'[warn] {label or "订阅源"} 的请求头「{name}」过长，已忽略。', file=sys.stderr)
+            continue
+        out[name] = val
+    return out
 
 
 def norm_url(u):
@@ -479,6 +543,7 @@ def collect_group_feeds(group, base_dir=''):
                 'source': str(raw.get('source') or '').strip(),
                 'license': lic,
                 'limit': raw.get('limit'),
+                'headers': clean_headers(raw.get('headers'), u),
             })
     return feeds
 
@@ -510,7 +575,7 @@ def run_group(group, opts, base_dir=''):
     for f in feeds:
         label, url = f.get('label') or '', f.get('url') or ''
         try:
-            xml_text = fetch_text(url, timeout=timeout)
+            xml_text = fetch_text(url, timeout=timeout, headers=f.get('headers'))
             limit = int(f.get('limit') or default_limit)
             info, items = parse_feed_text(xml_text, limit=max(1, limit))
             lic = f.get('license') or group.get('license') or opts.get('license') or guess_license(url, info, label)
@@ -563,7 +628,7 @@ def run_group(group, opts, base_dir=''):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description='抓取 RSS/Atom 生成词海阅读板块同步文件（news.json / science.json）')
-    ap.add_argument('--config', default='', help='JSON 配置：一次运行多个输出组（news/science、逐源许可与来源），out/opml 相对配置文件目录')
+    ap.add_argument('--config', default='', help='JSON 配置：一次运行多个输出组（news/science、逐源许可/来源/请求头），out/opml 相对配置文件目录')
     ap.add_argument('--section', choices=['news', 'science'], default='news', help='输出板块（默认 news）')
     ap.add_argument('--out', default='', help='输出文件（默认 news.json 或 science.json）')
     ap.add_argument('--feed', action='append', default=[], help='RSS/Atom 地址（可多次指定，支持 file://）')
