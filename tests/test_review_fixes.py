@@ -16,7 +16,7 @@ with sync_playwright() as p:
     pg.goto(URL, wait_until='load'); pg.wait_for_timeout(1200)
 
     # ---------- 1. 备份文件不携带 API Key ----------
-    pg.locator('.nav-item').nth(5).click(); pg.wait_for_timeout(400)
+    pg.locator('.nav-item').nth(6).click(); pg.wait_for_timeout(400)
     pg.locator('.ai-mode', has_text='OpenAI 兼容协议').click(); pg.wait_for_timeout(200)
     inputs = pg.locator('.ai-config .text-input')
     inputs.nth(0).fill('http://127.0.0.1:8765/v1')
@@ -40,7 +40,7 @@ with sync_playwright() as p:
     # ---------- 2. 全量恢复失败时回滚旧数据 ----------
     marker = pg.evaluate("""() => { const a=JSON.parse(localStorage.getItem('cihai_vocab_accounts_v1')); const k='cihai_vocab_state_u1_'+a.activeId; const s=JSON.parse(localStorage.getItem(k)); s.daily['1999-01-01']={new:0,review:0,correct:0,total:9}; localStorage.setItem(k, JSON.stringify(s)); return k }""")
     pg.reload(wait_until='load'); pg.wait_for_timeout(1000)
-    pg.locator('.nav-item').nth(5).click(); pg.wait_for_timeout(400)
+    pg.locator('.nav-item').nth(6).click(); pg.wait_for_timeout(400)
     # 模拟写入 ACCOUNTS_KEY 时配额不足
     pg.evaluate("""() => {
       window.__origSetItem = Storage.prototype.setItem;

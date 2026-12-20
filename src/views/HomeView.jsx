@@ -1,5 +1,5 @@
 import React, { useMemo, useState, useEffect } from 'react'
-import { ChevronRight, Flame, Target, Clock, BookOpen, Sparkles, CalendarDays, Trophy, Library, BookMarked, Layers3, Mic } from 'lucide-react'
+import { ChevronRight, Flame, Target, Clock, BookOpen, BookOpenCheck, Sparkles, CalendarDays, Trophy, Library, BookMarked, Layers3, Mic } from 'lucide-react'
 import { useStore, store, todayStr } from '../lib/store.js'
 import { EXAMS, GROUPS, STAGE_OVERVIEW, useExamData } from '../lib/data.js'
 import { isNew, isDue, mastery, isWeak } from '../lib/fsrs.js'
@@ -225,6 +225,11 @@ export default function HomeView({ onNavigate }) {
           <div className="quick-icon rose"><BookMarked size={20} /></div>
           <div><strong>我的难词本</strong><span>{stats.weak > 0 ? `${stats.weak} 个反复记不住的词，集中攻克` : '暂时没有难词，继续学习吧'}</span></div>
           {stats.weak > 0 && <span className="weak-badge">{stats.weak}</span>}
+          <ChevronRight size={16} />
+        </button>
+        <button className="quick-card quick-wide" onClick={() => onNavigate('reading')}>
+          <div className="quick-icon amber"><BookOpenCheck size={20} /></div>
+          <div><strong>名著阅读</strong><span>世界名著公版原文 · 点词查义 · 参考译文</span></div>
           <ChevronRight size={16} />
         </button>
       </section>

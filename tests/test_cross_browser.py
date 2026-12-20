@@ -28,7 +28,7 @@ with sync_playwright() as p:
 
         # 1. 基础加载与导航
         labels = pg.locator('.nav-item').all_inner_texts()
-        check(tag, '加载成功且 6 个标签', labels == ['首页', '学习', '词库', '评测', '统计', '设置'], labels)
+        check(tag, '加载成功且 7 个标签', labels == ['首页', '学习', '阅读', '词库', '评测', '统计', '设置'], labels)
         check(tag, '首页目标面板含跟读行', '跟读' in pg.locator('.panel', has_text='今日目标').inner_text())
 
         # 2. 课标词汇面板与筛选
@@ -42,7 +42,7 @@ with sync_playwright() as p:
         check(tag, '高中课标词汇 3,107 词', '3,107' in pg.locator('.sv-grid').inner_text())
 
         pg.locator('.exam-chip', has_text='小学').click(); pg.wait_for_timeout(400)
-        pg.locator('.nav-item').nth(2).click(); pg.wait_for_timeout(500)
+        pg.locator('.nav-item').nth(3).click(); pg.wait_for_timeout(500)
         pg.locator('.version-scroll .ver-chip.kb').click(); pg.wait_for_timeout(500)
         rc = pg.locator('.result-count').inner_text()
         check(tag, '词库页课标筛选 502 条', rc.startswith('502'), rc)
@@ -76,7 +76,7 @@ with sync_playwright() as p:
         check(tag, '学习评分写入本地进度', prog >= 1, prog)
 
         # 5. 暗黑模式 + 刷新保持
-        pg.locator('.nav-item').nth(5).click(); pg.wait_for_timeout(500)
+        pg.locator('.nav-item').nth(6).click(); pg.wait_for_timeout(500)
         pg.locator('.accent-mode', has_text='深色').click(); pg.wait_for_timeout(400)
         theme = pg.evaluate("() => document.documentElement.dataset.theme")
         check(tag, '切换暗黑模式生效', theme == 'dark', theme)
@@ -100,12 +100,12 @@ with sync_playwright() as p:
         tag = 'mobile-390'
         ov = pg.evaluate("() => ({ sw: document.documentElement.scrollWidth, iw: window.innerWidth })")
         check(tag, '390px 视口首页无横向溢出', ov['sw'] <= ov['iw'] + 1, ov)
-        check(tag, '底栏 6 个标签可见', len(pg.locator('.nav-item').all_inner_texts()) == 6)
-        for i, name in [(1, '学习'), (2, '词库'), (4, '统计'), (5, '设置')]:
+        check(tag, '底栏 7 个标签可见', len(pg.locator('.nav-item').all_inner_texts()) == 7)
+        for i, name in [(1, '学习'), (2, '阅读'), (3, '词库'), (5, '统计'), (6, '设置')]:
             pg.locator('.nav-item').nth(i).click(); pg.wait_for_timeout(350)
             ov2 = pg.evaluate("() => ({ sw: document.documentElement.scrollWidth, iw: window.innerWidth })")
             check(tag, f'{name}页无横向溢出', ov2['sw'] <= ov2['iw'] + 1, ov2)
-        pg.locator('.nav-item').nth(2).click(); pg.wait_for_timeout(400)
+        pg.locator('.nav-item').nth(3).click(); pg.wait_for_timeout(400)
         pg.locator('.word-item .wi-open').first.click(); pg.wait_for_timeout(400)
         check(tag, '手机视口可打开单词详情', pg.locator('.modal').count() == 1)
         pg.screenshot(path=f'{TMP}/shot_xb_mobile_modal.png')

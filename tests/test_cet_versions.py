@@ -38,7 +38,7 @@ with sync_playwright() as p:
     hero = pg.locator('.hero-card').inner_text()
     check('四级描述为教育部大纲 4022 词', '教育部大纲 4022 词' in hero, hero.replace('\n',' ')[:120])
     check('四级总词数 4022', '4022' in pg.locator('.hero-stats').inner_text(), pg.locator('.hero-stats').inner_text().replace('\n',' '))
-    pg.locator('.nav-item').nth(2).click(); pg.wait_for_timeout(500)
+    pg.locator('.nav-item').nth(3).click(); pg.wait_for_timeout(500)
     sub = pg.locator('.view-header').inner_text()
     check('词库页显示大纲来源', '全国大学英语四、六级考试大纲' in sub, sub.replace('\n',' ')[:140])
     pg.locator('.search-box input').fill('abandon'); pg.wait_for_timeout(400)
@@ -64,7 +64,7 @@ with sync_playwright() as p:
     check('选人教版后当前词数 1052', '1052' in lbl, lbl)
 
     # 5. 词库页版本 chip 带词数
-    pg.locator('.nav-item').nth(2).click(); pg.wait_for_timeout(500)
+    pg.locator('.nav-item').nth(3).click(); pg.wait_for_timeout(500)
     vb = pg.locator('.version-scroll').inner_text()
     check('词库页版本 chip 带“词”单位', '人教版 1052 词' in vb.replace('\n',' '), vb.replace('\n',' ')[:140])
 

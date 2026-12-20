@@ -41,6 +41,9 @@ const DEFAULT_STATE = {
   speak: { total: 0, best: 0, days: {} },
   // AI 结果缓存（仅 OpenAI 兼容服务生成的内容）：{ [key]: { t: 文本, u: 用量, at: 时间戳, p: 来源 } }
   mnemonics: {},
+  // 阅读进度（独立于背词 FSRS，不计入每日目标/正确率）：
+  // done: { [articleId]: { done: true, at } }；last: 上次阅读位置；fontSize/translation: 阅读偏好
+  reading: { done: {}, last: null, fontSize: 17, translation: true },
 }
 
 const MNEMONIC_MAX = 300          // 本地保留上限（LRU 淘汰最旧）
@@ -73,7 +76,25 @@ function mergeState(parsed) {
     mnemonics: parsed.mnemonics && typeof parsed.mnemonics === 'object' && !Array.isArray(parsed.mnemonics)
       ? { ...parsed.mnemonics }
       : {},
+    reading: mergeReading(parsed.reading),
   }
+}
+
+// 阅读状态校验合并（容错旧备份/手工改坏的数据）
+function mergeReading(raw) {
+  const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
+  const done = {}
+  if (r.done && typeof r.done === 'object' && !Array.isArray(r.done)) {
+    for (const [id, v] of Object.entries(r.done)) {
+      if (v && typeof v === 'object' && v.done) done[String(id)] = { done: true, at: Number(v.at) || 0 }
+      else if (v) done[String(id)] = { done: true, at: 0 }
+    }
+  }
+  const last = r.last && typeof r.last === 'object' && r.last.id
+    ? { id: String(r.last.id), para: Math.max(0, parseInt(r.last.para, 10) || 0), at: Number(r.last.at) || 0 }
+    : null
+  const fontSize = [15, 16, 17, 18, 19, 20, 22].includes(Number(r.fontSize)) ? Number(r.fontSize) : 17
+  return { done, last, fontSize, translation: r.translation !== false }
 }
 
 // 只保留最近 max 条缓存
@@ -667,6 +688,38 @@ export const store = {
       const cur = { ...(s.progress[exam] || {}) }
       for (const w of list) delete cur[w]
       return { ...s, progress: { ...s.progress, [exam]: cur } }
+    })
+  },
+  /* ---------- 阅读进度（独立统计，不进入 FSRS 学习队列，也不计入每日目标与正确率） ---------- */
+  setReadingDone(id, done) {
+    if (!id) return
+    setState((s) => {
+      const cur = mergeReading(s.reading)
+      const next = { ...cur.done }
+      if (done) next[id] = { done: true, at: Date.now() }
+      else delete next[id]
+      return { ...s, reading: { ...cur, done: next } }
+    })
+  },
+  setReadingLast(id, para) {
+    if (!id) return
+    setState((s) => {
+      const cur = mergeReading(s.reading)
+      const p = Math.max(0, parseInt(para, 10) || 0)
+      if (cur.last && cur.last.id === id && cur.last.para === p) return s
+      return { ...s, reading: { ...cur, last: { id, para: p, at: Date.now() } } }
+    })
+  },
+  setReadingPref(patch) {
+    setState((s) => {
+      const cur = mergeReading(s.reading)
+      const next = { ...cur }
+      if (patch && Number(patch.fontSize)) {
+        const fs = Number(patch.fontSize)
+        next.fontSize = Math.max(15, Math.min(22, fs))
+      }
+      if (patch && patch.translation !== undefined) next.translation = !!patch.translation
+      return { ...s, reading: next }
     })
   },
   resetExam(exam) {

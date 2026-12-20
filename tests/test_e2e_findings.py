@@ -72,7 +72,7 @@ with sync_playwright() as p:
     pg.locator('.session-bar .icon-btn').first.click(); pg.wait_for_timeout(500)
 
     # 全页纯图标按钮审计（弹窗关闭按钮等）
-    pg.locator('.nav-item').nth(2).click(); pg.wait_for_timeout(600)
+    pg.locator('.nav-item').nth(3).click(); pg.wait_for_timeout(600)
     pg.locator('.word-item').first.click(); pg.wait_for_timeout(500)
     unnamed_modal = pg.evaluate("""() => [...document.querySelectorAll('button')].filter(el => {
         const t = (el.innerText || '').trim();
@@ -93,7 +93,7 @@ with sync_playwright() as p:
 
     # ============ P3-1 AI 流式请求在卸载时未中止 ============
     print('\n=== P3-1 AI 请求卸载中止 ===')
-    pg.locator('.nav-item').nth(5).click(); pg.wait_for_timeout(500)
+    pg.locator('.nav-item').nth(6).click(); pg.wait_for_timeout(500)
     pg.locator('.ai-mode', has_text='OpenAI 兼容协议').click(); pg.wait_for_timeout(200)
     inputs = pg.locator('.ai-config .text-input')
     inputs.nth(0).fill(f'http://127.0.0.1:{SLOW_PORT}/v1')
@@ -101,7 +101,7 @@ with sync_playwright() as p:
     pg.wait_for_timeout(500)
     toggle = pg.evaluate("""() => { const el = document.querySelector('.toggle'); return el ? { label: el.getAttribute('aria-label'), pressed: el.getAttribute('aria-pressed') } : null }""")
     check('P3-2: 设置页自动发音开关有可访问名称与状态', bool(toggle and toggle['label'] and toggle['pressed'] in ('true', 'false')), toggle)
-    pg.locator('.nav-item').nth(2).click(); pg.wait_for_timeout(600)
+    pg.locator('.nav-item').nth(3).click(); pg.wait_for_timeout(600)
     pg.locator('.word-item').first.click(); pg.wait_for_timeout(500)
     pg.evaluate("""() => {
       const of = window.fetch.bind(window);

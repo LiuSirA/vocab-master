@@ -76,7 +76,7 @@ with sync_playwright() as p:
     pg.goto(URL, wait_until='load'); pg.wait_for_timeout(1200)
 
     # ============ 1. 本地批量助记（词库页） ============
-    nav(pg, 2)
+    nav(pg, 3)
     pg.locator('.result-actions .batch-known-btn', has_text='批量助记').click()
     pg.locator('.batch-modal').wait_for(timeout=5000)
     check('词库页打开批量助记弹窗', pg.locator('.batch-modal').count() == 1 and pg.locator('.batch-item').count() == 20, pg.locator('.batch-item').count())
@@ -116,7 +116,7 @@ with sync_playwright() as p:
     pg.locator('.modal-close').click(); pg.wait_for_timeout(200)
 
     # ============ 3. 配置 OpenAI + 高级参数 ============
-    nav(pg, 5)
+    nav(pg, 6)
     pg.locator('.ai-mode', has_text='OpenAI 兼容协议').click(); pg.wait_for_timeout(200)
     fill_ai(pg, f'http://127.0.0.1:{PORT}/v1', 'mock-model', 'sk-secret')
     pg.locator('.ai-advanced summary').click(); pg.wait_for_timeout(200)
@@ -129,7 +129,7 @@ with sync_playwright() as p:
     check('AI 干扰项开关可开启并记忆状态', quiz_toggle.get_attribute('aria-pressed') == 'true')
 
     # ============ 4. OpenAI 助记：结构化 + 用量 + 缓存 ============
-    nav(pg, 2)
+    nav(pg, 3)
     pg.locator('.search-box input').fill('focus'); pg.wait_for_timeout(400)
     pg.locator('.word-item .wi-open').first.click(); pg.wait_for_timeout(350)
     h0 = len(HITS)
@@ -165,11 +165,11 @@ with sync_playwright() as p:
     pg.locator('.batch-foot .ghost-btn').click(); pg.wait_for_timeout(200)
 
     # ============ 5. 自定义提示词使缓存失效 ============
-    nav(pg, 5)
+    nav(pg, 6)
     pg.locator('.ai-advanced summary').click(); pg.wait_for_timeout(200)
     pg.locator('.ai-advanced textarea').fill('例句要贴近考试')
     pg.locator('.ai-advanced textarea').evaluate('el => el.blur()'); pg.wait_for_timeout(500)
-    nav(pg, 2)
+    nav(pg, 3)
     pg.locator('.search-box input').fill('focus'); pg.wait_for_timeout(350)
     pg.locator('.word-item .wi-open').first.click(); pg.wait_for_timeout(300)
     check('修改自定义提示词后旧缓存不再命中', pg.locator('.modal .ai-trigger').inner_text().strip() == 'AI 助记', pg.locator('.modal .ai-trigger').inner_text())
@@ -179,7 +179,7 @@ with sync_playwright() as p:
     pg.locator('.modal-close').click(); pg.wait_for_timeout(200)
 
     # ============ 6. 503 自动重试 ============
-    nav(pg, 5)
+    nav(pg, 6)
     fill_ai(pg, 'http://retry.test/v1', 'retry-model')
     calls = {'n': 0}
     cors = {'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': 'POST, OPTIONS'}
@@ -193,7 +193,7 @@ with sync_playwright() as p:
             body = json.dumps({'choices': [{'message': {'content': '【记忆方法】重试成功\n【场景例句】Retry works.'}}], 'usage': {'prompt_tokens': 3, 'completion_tokens': 5, 'total_tokens': 8}})
             route.fulfill(status=200, headers=cors, content_type='application/json', body=body)
     pg.route('http://retry.test/v1/chat/completions', retry_handler)
-    nav(pg, 2)
+    nav(pg, 3)
     pg.locator('.search-box input').fill('focus'); pg.wait_for_timeout(350)
     pg.locator('.word-item .wi-open').first.click(); pg.wait_for_timeout(300)
     pg.locator('.modal .ai-trigger').click()
@@ -205,12 +205,12 @@ with sync_playwright() as p:
     pg.locator('.modal-close').click(); pg.wait_for_timeout(200)
 
     # 超时：高级参数把超时改为 5 秒，慢服务 7 秒才返回 → 超时并提示（自动重试 1 次后报错）
-    nav(pg, 5)
+    nav(pg, 6)
     pg.locator('.ai-advanced summary').click(); pg.wait_for_timeout(200)
     t_in = pg.locator('.ai-advanced .text-input').nth(1)
     t_in.fill('5'); t_in.evaluate('el => el.blur()'); pg.wait_for_timeout(500)
     fill_ai(pg, f'http://127.0.0.1:{PORT}/slow/v1', 'slow-model')
-    nav(pg, 2)
+    nav(pg, 3)
     pg.locator('.search-box input').fill('focus'); pg.wait_for_timeout(350)
     pg.locator('.word-item .wi-open').first.click(); pg.wait_for_timeout(300)
     pg.locator('.modal .ai-trigger').click()
@@ -220,14 +220,14 @@ with sync_playwright() as p:
     pg.locator('.modal-close').click(); pg.wait_for_timeout(250)
 
     # 恢复 mock 服务配置与默认超时
-    nav(pg, 5)
+    nav(pg, 6)
     pg.locator('.ai-advanced summary').click(); pg.wait_for_timeout(200)
     t_in = pg.locator('.ai-advanced .text-input').nth(1)
     t_in.fill('30'); t_in.evaluate('el => el.blur()'); pg.wait_for_timeout(450)
     fill_ai(pg, f'http://127.0.0.1:{PORT}/v1', 'mock-model'); pg.wait_for_timeout(300)
 
     # ============ 7. 学习诊断（统计页） ============
-    nav(pg, 4); pg.wait_for_timeout(500)
+    nav(pg, 5); pg.wait_for_timeout(500)
     check('统计页出现学习诊断面板', pg.locator('.diag-panel').count() == 1 and pg.locator('.diag-suggest li').count() >= 1, pg.locator('.diag-suggest li').count())
     hd = len(HITS)
     pg.locator('.diag-ai-row .mini-btn.primary').click()
@@ -261,7 +261,7 @@ with sync_playwright() as p:
       localStorage.setItem(k, JSON.stringify(st));
     }""")
     pg.reload(wait_until='load'); pg.wait_for_timeout(1100)
-    nav(pg, 2)
+    nav(pg, 3)
     pg.locator('.filter-chips .f-chip', has_text='难词').click(); pg.wait_for_timeout(450)
     rc = pg.locator('.result-count').inner_text()
     check('词库页支持按难词筛选', rc.startswith('2 '), rc)
@@ -286,10 +286,10 @@ with sync_playwright() as p:
     ws.close(); pg.wait_for_timeout(250)
 
     # 暗黑截图（诊断 + 批量）
-    nav(pg, 5); pg.locator('.accent-mode', has_text='深色').click(); pg.wait_for_timeout(350)
-    nav(pg, 4); pg.wait_for_timeout(500)
+    nav(pg, 6); pg.locator('.accent-mode', has_text='深色').click(); pg.wait_for_timeout(350)
+    nav(pg, 5); pg.wait_for_timeout(500)
     pg.screenshot(path=f'{TMP}/shot_ai_diag_dark.png', full_page=True)
-    nav(pg, 5); pg.locator('.accent-mode', has_text='浅色').click(); pg.wait_for_timeout(300)
+    nav(pg, 6); pg.locator('.accent-mode', has_text='浅色').click(); pg.wait_for_timeout(300)
     pg.locator('.ai-advanced summary').click(); pg.wait_for_timeout(200)
     pg.screenshot(path=f'{TMP}/shot_ai_settings_adv.png', full_page=True)
 

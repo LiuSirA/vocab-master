@@ -15,7 +15,7 @@ with sync_playwright() as p:
     pg.goto(URL, wait_until='load'); pg.wait_for_timeout(1200)
 
     labels = pg.locator('.nav-item').all_inner_texts()
-    check('底栏 6 个 tab（口语已并入学习）', len(labels)==6 and labels==['首页','学习','词库','评测','统计','设置'], labels)
+    check('底栏 7 个 tab（阅读已加入）', len(labels)==7 and labels==['首页','学习','阅读','词库','评测','统计','设置'], labels)
 
     quick = pg.locator('.quick-card', has_text='口语跟读')
     check('首页有口语跟读快捷入口', quick.count()==1)
@@ -63,11 +63,11 @@ with sync_playwright() as p:
     goal_panel = pg.locator('.panel', has_text='今日目标').inner_text()
     check('首页今日目标显示跟读行并计入进度', '跟读 1 词' in goal_panel.replace('\n',' ') and '/ 30 词' in goal_panel.replace('\n',' '), goal_panel.replace('\n',' ')[:120])
 
-    pg.locator('.nav-item').nth(4).click(); pg.wait_for_timeout(500)
+    pg.locator('.nav-item').nth(5).click(); pg.wait_for_timeout(500)
     sp_panel = pg.locator('.panel', has_text='口语跟读').inner_text() if pg.locator('.panel', has_text='口语跟读').count() else ''
     check('统计页展示口语跟读统计', '累计跟读' in sp_panel and '最佳流畅度' in sp_panel, sp_panel.replace('\n',' ')[:120])
 
-    pg.locator('.nav-item').nth(5).click(); pg.wait_for_timeout(500)
+    pg.locator('.nav-item').nth(6).click(); pg.wait_for_timeout(500)
     lic = pg.locator('.panel', has_text='词库来源与许可')
     lic_txt = lic.inner_text() if lic.count() else ''
     check('设置页有词库来源与许可署名', '全国大学英语四、六级考试大纲' in lic_txt and 'ECDICT' in lic_txt and 'open-learner-dict' in lic_txt)

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react'
-import { Home, BookOpen, Library, BarChart3, Gauge, Settings as SettingsIcon } from 'lucide-react'
+import { Home, BookOpen, BookOpenCheck, Library, BarChart3, Gauge, Settings as SettingsIcon } from 'lucide-react'
 import { useStore, store } from './lib/store.js'
 import HomeView from './views/HomeView.jsx'
 import StudyView from './views/StudyView.jsx'
@@ -7,10 +7,12 @@ import WordbookView from './views/WordbookView.jsx'
 import StatsView from './views/StatsView.jsx'
 import AssessmentView from './views/AssessmentView.jsx'
 import SettingsView from './views/SettingsView.jsx'
+import ReadingView from './views/ReadingView.jsx'
 
 const TABS = [
   { key: 'home', label: '首页', icon: Home },
   { key: 'study', label: '学习', icon: BookOpen },
+  { key: 'reading', label: '阅读', icon: BookOpenCheck },
   { key: 'wordbook', label: '词库', icon: Library },
   { key: 'assess', label: '评测', icon: Gauge },
   { key: 'stats', label: '统计', icon: BarChart3 },
@@ -52,6 +54,7 @@ export default function App() {
       <main className="main-content" key={activeId}>
         {tab === 'home' && <HomeView onNavigate={go} />}
         {tab === 'study' && <StudyView initialMode={studyInit} onConsumedInitialMode={() => setStudyInit(null)} />}
+        {tab === 'reading' && <ReadingView />}
         {tab === 'wordbook' && <WordbookView onNavigate={go} />}
         {tab === 'assess' && <AssessmentView />}
         {tab === 'stats' && <StatsView />}

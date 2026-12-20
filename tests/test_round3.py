@@ -75,19 +75,19 @@ with sync_playwright() as p:
     check('全新启动创建默认管理员', pg.locator('.user-chip').count() == 1)
 
     # ============ 1. 暗黑模式 ============
-    nav(pg, 5)
+    nav(pg, 6)
     pg.locator('.accent-mode', has_text='深色').click(); pg.wait_for_timeout(350)
     theme = pg.evaluate("() => ({ ds: document.documentElement.dataset.theme, bg: getComputedStyle(document.body).backgroundColor })")
     check('切换深色模式', theme['ds'] == 'dark' and theme['bg'] == 'rgb(11, 18, 34)', str(theme))
     pg.screenshot(path=f'{TMP}/shot_dark_settings.png', full_page=False)
     nav(pg, 0); pg.wait_for_timeout(300)
     pg.screenshot(path=f'{TMP}/shot_dark_home.png')
-    nav(pg, 5)
+    nav(pg, 6)
     pg.locator('.accent-mode', has_text='浅色').click(); pg.wait_for_timeout(300)
     check('切回浅色模式', pg.evaluate("() => document.documentElement.dataset.theme") == 'light')
 
     # ============ 2. 本地离线 AI ============
-    nav(pg, 2)
+    nav(pg, 3)
     pg.locator('.search-box input').fill('environment'); pg.wait_for_timeout(400)
     pg.locator('.word-item').first.click(); pg.wait_for_timeout(300)
     ai_trigger = pg.locator('.modal .ai-trigger')
@@ -111,7 +111,7 @@ with sync_playwright() as p:
     pg.locator('.session-bar .icon-btn').click(); pg.wait_for_timeout(300)
 
     # ============ 3. AI OpenAI 兼容协议（mock 流式服务） ============
-    nav(pg, 5)
+    nav(pg, 6)
     pg.locator('.ai-mode', has_text='OpenAI 兼容协议').click(); pg.wait_for_timeout(200)
     inputs = pg.locator('.ai-config .text-input')
     inputs.nth(0).fill('http://127.0.0.1:8765/v1')
@@ -123,7 +123,7 @@ with sync_playwright() as p:
     check('OpenAI 兼容协议连接测试（流式）', '连接成功' in test_txt, test_txt)
     pg.wait_for_timeout(400)
 
-    nav(pg, 2)
+    nav(pg, 3)
     pg.locator('.word-item').first.click(); pg.wait_for_timeout(250)
     pg.locator('.modal .ai-trigger').click(); pg.wait_for_timeout(900)
     stream_txt = pg.locator('.modal .ai-text').inner_text() if pg.locator('.modal .ai-text').count() else ''
@@ -131,7 +131,7 @@ with sync_playwright() as p:
     pg.screenshot(path=f'{TMP}/shot_ai_openai.png')
     pg.locator('.modal-close').click(); pg.wait_for_timeout(200)
     # 切回本地
-    nav(pg, 5)
+    nav(pg, 6)
     pg.locator('.ai-mode', has_text='本地离线引擎').click(); pg.wait_for_timeout(500)
 
     # ============ 4. 多用户 / 家长管理 ============
@@ -148,12 +148,12 @@ with sync_playwright() as p:
     xm_card.locator('.mini-btn', has_text='切换').click(); pg.wait_for_timeout(600)
     check('切换到成员账户后回首页', pg.locator('.home-view').count() == 1 and '小明' in pg.locator('.user-chip').inner_text())
     # 小明 标记一个熟悉词
-    nav(pg, 2)
+    nav(pg, 3)
     pg.locator('.word-item').first.locator('.wi-right button').nth(2).click(); pg.wait_for_timeout(350)
     pg.locator('.toast-msg').wait_for(count=0, timeout=2000) if pg.locator('.toast-msg').count() else None
 
     # 切回管理员：成员看不到家长管理按钮
-    nav(pg, 5)
+    nav(pg, 6)
     pg.locator('.account-entry').click(); pg.wait_for_timeout(400)
     check('成员账户隐藏添加按钮', pg.locator('.mini-btn', has_text='添加账户').count() == 0)
     check('成员账户显示提示', pg.locator('.tip-box').count() >= 1)
@@ -178,7 +178,7 @@ with sync_playwright() as p:
     check('账户数据互相隔离', iso['aWords'] == 0 and iso['xWords'] == 1 and iso['active'], str(iso))
 
     # 管理员给 我 设置 PIN
-    nav(pg, 5)
+    nav(pg, 6)
     pg.locator('.account-entry').click(); pg.wait_for_timeout(350)
     pg.locator('.me-card .mini-btn', has_text='编辑资料').click(); pg.wait_for_timeout(250)
     pg.locator('.user-form.panel .text-input').last.fill('4321')
@@ -188,7 +188,7 @@ with sync_playwright() as p:
     # 切到小明
     pg.locator('.user-card', has_text='小明').locator('.mini-btn', has_text='切换').click(); pg.wait_for_timeout(550)
     # 尝试切回 我 → 需要 PIN
-    nav(pg, 5); pg.locator('.account-entry').click(); pg.wait_for_timeout(350)
+    nav(pg, 6); pg.locator('.account-entry').click(); pg.wait_for_timeout(350)
     pg.locator('.user-card', has_text='我').locator('.mini-btn', has_text='切换').click(); pg.wait_for_timeout(250)
     check('受 PIN 保护的账户弹出输入框', pg.locator('.pin-form').count() == 1)
     pg.locator('.pin-form input').fill('0000')
@@ -200,7 +200,7 @@ with sync_playwright() as p:
     pg.screenshot(path=f'{TMP}/shot_home_multi.png')
 
     # ============ 5. 备份 / 恢复 ============
-    nav(pg, 5)
+    nav(pg, 6)
     with pg.expect_download() as dl:
         pg.locator('.data-btn', has_text='导出当前账户').click()
     d1 = f'{TMP}/backup_admin.json'
@@ -227,7 +227,7 @@ with sync_playwright() as p:
     pg.locator('.reveal-btn').click(); pg.wait_for_timeout(250)
     pg.locator('.rate-btn.good').click(); pg.wait_for_timeout(500)
     pg.locator('.session-bar .icon-btn').click(); pg.wait_for_timeout(300)
-    nav(pg, 5)
+    nav(pg, 6)
     pg.locator('.import-btn input[type=file]').set_input_files(d1); pg.wait_for_timeout(350)
     pg.locator('.import-actions .data-btn', has_text='覆盖当前账户').click(); pg.wait_for_timeout(500)
     after_restore = pg.evaluate("""() => { const acc = JSON.parse(localStorage.getItem('cihai_vocab_accounts_v1')); const me = acc.users.find(u => u.id === acc.activeId); const st = JSON.parse(localStorage.getItem('cihai_vocab_state_u1_' + me.id)); return Object.keys(st.progress.cet4 || {}).length }""")
@@ -249,7 +249,7 @@ with sync_playwright() as p:
     # 旧版单账户备份兼容
     legacy_file = f'{TMP}/legacy_backup.json'
     json.dump(legacy, open(legacy_file, 'w'))
-    nav(pg, 5)
+    nav(pg, 6)
     pg.locator('.import-btn input[type=file]').set_input_files(legacy_file); pg.wait_for_timeout(350)
     check('兼容旧版单账户备份', pg.locator('.import-card').count() == 1 and '旧版备份' in pg.locator('.import-title').inner_text())
     pg.locator('.import-actions .mini-btn', has_text='取消').click(); pg.wait_for_timeout(200)
@@ -260,14 +260,14 @@ with sync_playwright() as p:
     check('刷新后多账户与当前用户保持', pg_state['n'] == 2 and '我' in (pg_state['chip'] or ''), str(pg_state))
 
     # 暗黑模式截图（词库详情）
-    nav(pg, 5); pg.locator('.accent-mode', has_text='深色').click(); pg.wait_for_timeout(350)
-    nav(pg, 2); pg.locator('.search-box input').fill('abandon'); pg.wait_for_timeout(350)
+    nav(pg, 6); pg.locator('.accent-mode', has_text='深色').click(); pg.wait_for_timeout(350)
+    nav(pg, 3); pg.locator('.search-box input').fill('abandon'); pg.wait_for_timeout(350)
     pg.locator('.word-item').first.click(); pg.wait_for_timeout(250)
     pg.locator('.modal .ai-trigger').click(); pg.wait_for_timeout(500)
     pg.screenshot(path=f'{TMP}/shot_dark_modal.png')
     pg.locator('.modal-close').click(); pg.wait_for_timeout(200)
     nav(pg, 0); pg.screenshot(path=f'{TMP}/shot_dark_home2.png')
-    nav(pg, 5); pg.screenshot(path=f'{TMP}/shot_dark_settings2.png')
+    nav(pg, 6); pg.screenshot(path=f'{TMP}/shot_dark_settings2.png')
     pg.locator('.account-entry').click(); pg.wait_for_timeout(350)
     pg.screenshot(path=f'{TMP}/shot_dark_accounts.png', full_page=True)
     # 回到浅色
