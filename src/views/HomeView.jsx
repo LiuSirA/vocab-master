@@ -230,7 +230,7 @@ export default function HomeView({ onNavigate }) {
         </button>
         <button className="quick-card quick-wide" onClick={() => onNavigate('reading')}>
           <div className="quick-icon amber"><BookOpenCheck size={20} /></div>
-          <div><strong>名著阅读</strong><span>{READ.articles.length} 篇公版原著 · 点词查义 · 参考译文 · AI 逐句讲解</span></div>
+          <div><strong>名著阅读</strong><span>{READ.articles.length} 篇公版原著 · 英语新闻/科技科普导入 · 点词查义 · AI 逐句讲解</span></div>
           <ChevronRight size={16} />
         </button>
       </section>

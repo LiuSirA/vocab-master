@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 示例订阅列表：请把 xmlUrl 换成你在浏览器里实际验证可用的 RSS 地址，再用
+     python3 fetch_feeds.py --opml feeds.example.opml --section news --out news.json --merge
+     抓取，生成的文件放到 index.html 同目录后，在应用「阅读 → 英语新闻 → 同步 news.json」。
+     VOA Learning English 文本为美国政府作品（公有领域），转载须注明 learningenglish.voanews.com；
+     商业媒体源仅供你个人合法订阅后本地学习使用。 -->
+<opml version="2.0">
+  <head><title>词海阅读订阅源示例</title></head>
+  <body>
+    <outline text="英语新闻">
+      <outline type="rss" text="VOA Learning English · Everyday Grammar" xmlUrl="https://learningenglish.voanews.com/podcast/?zoneId=4456"/>
+      <outline type="rss" text="VOA Learning English · Ask a Teacher" xmlUrl="https://learningenglish.voanews.com/podcast/?zoneId=5535"/>
+    </outline>
+    <outline text="科技科普">
+      <outline type="rss" text="NASA Science (RSS 地址请以官网为准)" xmlUrl="https://science.nasa.gov/feed/"/>
+    </outline>
+  </body>
+</opml>

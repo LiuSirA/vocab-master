@@ -11,6 +11,7 @@ import {
   LEVEL_MAP, FORMS, THEMES, tokenize, wordKey, wordForms, splitSentences,
 } from '../lib/reading.js'
 import MnemonicSections from './MnemonicSections.jsx'
+import { LICENSE_LABELS, LICENSE_NOTES } from '../lib/feed.js'
 import READ from '../data/reading.json'
 
 const NAME_MAP = Object.fromEntries([...FORMS, ...THEMES].map((x) => [x.key, x.name]))
@@ -22,7 +23,9 @@ export default function ArticleReader({
   article, stats, reading, examName, examKey, rate, progress, favorites, onBack, prev, next, onOpen,
 }) {
   const fontSize = reading.fontSize || 17
-  const showZh = reading.translation !== false
+  const isImported = article.section !== 'classics'
+  const hasTranslation = Array.isArray(article.translation) && article.translation.some(Boolean)
+  const showZh = reading.translation !== false && hasTranslation
   const isDone = !!(reading.done && reading.done[article.id])
   const [selected, setSelected] = useState(null)
   const [highlight, setHighlight] = useState(true)
@@ -95,7 +98,7 @@ export default function ArticleReader({
         sentence: item.text,
         context: {
           prev: item.prev, next: item.next,
-          title: article.title, titleZh: article.titleZh, author: article.authorZh, glossary: GLOSSARY,
+          title: article.title, titleZh: article.titleZh, author: article.authorZh || article.author, glossary: GLOSSARY,
         },
         config: cfg,
         signal: ctrl?.signal,
@@ -296,6 +299,13 @@ export default function ArticleReader({
   const selFav = selWord ? favorites.includes(selWord) : false
   const selKnown = selWord ? !!(progress[selWord] && progress[selWord].known) : false
   const level = LEVEL_MAP[article.level] || { code: article.level, name: '' }
+  const formName = NAME_MAP[article.form] || (article.form === 'science' ? '科普' : article.form === 'news' ? '新闻' : article.form)
+  const byLine = isImported
+    ? [article.author, article.published].filter((x, i, arr) => x && arr.indexOf(x) === i).join(' · ')
+    : `${article.authorZh}（${article.author}）· ${article.published}`
+  const sourceLine = isImported
+    ? `${article.source}${article.origin === 'sync' ? ' · 来自 NAS 同步' : article.origin === 'rss' ? ' · 来自 RSS' : ' · 本机导入'}`
+    : null
 
   return (
     <div className="reader" style={{ '--rd-fs': `${fontSize}px` }}>
@@ -308,12 +318,14 @@ export default function ArticleReader({
             aria-pressed={explainMode}
             title="逐句讲解：点击句子查看译文、结构与词汇解析"
           ><Sparkles size={15} /> AI 讲解</button>
-          <button
-            className={`rd-tool ${showZh ? 'on' : ''}`}
-            onClick={() => store.setReadingPref({ translation: !showZh })}
-            aria-pressed={showZh}
-            title="显示 / 隐藏中文参考译文"
-          ><Languages size={15} /> 译文</button>
+          {hasTranslation && (
+            <button
+              className={`rd-tool ${showZh ? 'on' : ''}`}
+              onClick={() => store.setReadingPref({ translation: !showZh })}
+              aria-pressed={showZh}
+              title="显示 / 隐藏中文参考译文"
+            ><Languages size={15} /> 译文</button>
+          )}
           <button
             className={`rd-tool ${playing ? 'on' : ''}`}
             onClick={() => (playing ? stopSpeech() : startSpeech())}
@@ -350,23 +362,25 @@ export default function ArticleReader({
 
       <header className="rd-head">
         <div className="rd-badges">
-          <span className={`rd-level lv-${article.level}`} title={`参考难度（估算）：${level.code} ${level.name}`}>{level.code} {level.name}</span>
-          <span className="rd-tag">{NAME_MAP[article.form] || article.form}</span>
+          {article.level && <span className={`rd-level lv-${article.level}`} title={`参考难度（估算）：${level.code} ${level.name}`}>{level.code} {level.name}</span>}
+          <span className="rd-tag">{formName}</span>
           {article.collection && <span className="rd-tag coll">{COLLECTION_MAP[article.collection] || article.collection}</span>}
           {article.excerpt && <span className="rd-tag excerpt">节选</span>}
+          {isImported && article.partial && <span className="rd-tag excerpt">摘要/节选</span>}
+          {isImported && <span className="rd-tag lic">{LICENSE_LABELS[article.license] || '未标注许可'}</span>}
           {(article.themes || []).map((t) => <span className="rd-tag" key={t}>{NAME_MAP[t] || t}</span>)}
         </div>
         <h1 className="rd-title">{article.title}</h1>
-        <div className="rd-title-zh">{article.titleZh}</div>
-        <div className="rd-by">{article.authorZh}（{article.author}）· {article.published}</div>
+        {article.titleZh && <div className="rd-title-zh">{article.titleZh}</div>}
+        <div className="rd-by">{byLine}</div>
         <div className="rd-meta-line">
           <span><FileText size={13} /> {article.metrics.words} 词</span>
           <span><Clock size={13} /> 约 {article.metrics.minutes} 分钟</span>
-          <span>全文 {article.body.length} 段{article.body.length !== article.translation.length ? ` · 译文 ${article.translation.length} 段` : ''}</span>
+          <span>全文 {article.body.length} 段{hasTranslation && article.body.length !== (article.translation || []).length ? ` · 译文 ${article.translation.length} 段` : ''}</span>
         </div>
       </header>
 
-      <div className="rd-intro">{article.summary}</div>
+      {article.summary && <div className="rd-intro">{article.summary}</div>}
 
       {msg && <div className="rd-toast">{msg}</div>}
 
@@ -444,9 +458,18 @@ export default function ArticleReader({
         </div>
       </section>
 
-      <p className="rd-source">
-        原文：{article.source}（公有领域，Project Gutenberg）· <a href={article.sourceUrl} target="_blank" rel="noreferrer">原始出处</a> · 中文导读、参考译文与注解由本应用编写，仅供学习参考；难度为估算，非权威分级。
-      </p>
+      {isImported ? (
+        <p className="rd-source rd-source-imp">
+          来源：{sourceLine}
+          {article.sourceUrl ? <> · <a href={article.sourceUrl} target="_blank" rel="noreferrer">原文链接</a></> : null}
+          {' '}· {LICENSE_LABELS[article.license] || '未标注许可'}（{LICENSE_NOTES[article.license] || LICENSE_NOTES.unknown}）
+          {' '}· 导入内容仅保存在本机供个人学习，请勿再分发；难度、生词率为估算，非权威分级。
+        </p>
+      ) : (
+        <p className="rd-source">
+          原文：{article.source}（公有领域，Project Gutenberg）· <a href={article.sourceUrl} target="_blank" rel="noreferrer">原始出处</a> · 中文导读、参考译文与注解由本应用编写，仅供学习参考；难度为估算，非权威分级。
+        </p>
+      )}
 
       {ex && (
         <div className="rd-sheet-backdrop" onClick={closeExplain}>
@@ -454,7 +477,7 @@ export default function ArticleReader({
             <button className="modal-close" onClick={closeExplain} aria-label="关闭讲解"><X size={20} /></button>
             <div className="ex-head">
               <span className="ex-tag"><Sparkles size={13} /> 逐句讲解</span>
-              <span className="ex-from">{article.titleZh}</span>
+              <span className="ex-from">{article.titleZh || article.title}</span>
             </div>
             <p className="ex-sentence">{ex.text}</p>
             <div className="ex-actions">

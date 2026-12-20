@@ -2,6 +2,8 @@
 // 多用户结构：账户列表（管理员/成员）+ 每个账户独立的学习状态
 import { useState, useEffect } from 'react'
 import { mastery, isWeak } from './fsrs.js'
+import { dedupKey, MAX_IMPORTED } from './feed.js'
+import { calcMetrics, estimateMinutes } from './reading.js'
 
 const LEGACY_KEY = 'cihai_vocab_state_v1'
 const ACCOUNTS_KEY = 'cihai_vocab_accounts_v1'
@@ -43,7 +45,8 @@ const DEFAULT_STATE = {
   mnemonics: {},
   // 阅读进度（独立于背词 FSRS，不计入每日目标/正确率）：
   // done: { [articleId]: { done: true, at } }；last: 上次阅读位置；fontSize/translation: 阅读偏好
-  reading: { done: {}, last: null, fontSize: 17, translation: true },
+  // imported: 本机导入的新闻/科普文章（含正文，本机保存，可单篇/全部删除）
+  reading: { done: {}, last: null, fontSize: 17, translation: true, imported: [] },
 }
 
 const MNEMONIC_MAX = 300          // 本地保留上限（LRU 淘汰最旧）
@@ -94,7 +97,75 @@ function mergeReading(raw) {
     ? { id: String(r.last.id), para: Math.max(0, parseInt(r.last.para, 10) || 0), at: Number(r.last.at) || 0 }
     : null
   const fontSize = [15, 16, 17, 18, 19, 20, 22].includes(Number(r.fontSize)) ? Number(r.fontSize) : 17
-  return { done, last, fontSize, translation: r.translation !== false }
+  const imported = []
+  if (Array.isArray(r.imported)) {
+    const seen = new Set()
+    for (const raw of r.imported) {
+      const a = cleanImported(raw)
+      if (!a || seen.has(a.id)) continue
+      seen.add(a.id)
+      imported.push(a)
+      if (imported.length >= MAX_IMPORTED) break
+    }
+  }
+  return { done, last, fontSize, translation: r.translation !== false, imported }
+}
+
+// 校验单篇导入文章（容错旧备份 / 手工改坏的数据）
+function cleanImported(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const id = String(raw.id || '').trim().slice(0, 80)
+  if (!/^imp-[\w-]+$/.test(id)) return null
+  const body = (Array.isArray(raw.body) ? raw.body : [])
+    .filter((x) => typeof x === 'string' && x.trim())
+    .slice(0, 400)
+    .map((x) => x.slice(0, 6000))
+  if (!body.length) return null
+  const cut = (v, n) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, n)
+  const section = raw.section === 'science' ? 'science' : 'news'
+  const level = ['A2', 'B1', 'B2', 'C1', 'C2'].includes(raw.level) ? raw.level : ''
+  const m = raw.metrics && typeof raw.metrics === 'object' ? raw.metrics : calcMetrics(body)
+  const words = Math.max(0, parseInt(m.words, 10) || 0)
+  const metrics = {
+    words,
+    uniqueWords: Math.max(0, parseInt(m.uniqueWords, 10) || 0),
+    sentences: Math.max(0, parseInt(m.sentences, 10) || 0),
+    avgSentenceLen: Number(m.avgSentenceLen) || 0,
+    longSentences: Math.max(0, parseInt(m.longSentences, 10) || 0),
+    longPct: Number(m.longPct) || 0,
+    ttr: Number(m.ttr) || 0,
+    minutes: Math.max(1, parseInt(m.minutes, 10) || estimateMinutes(words)),
+  }
+  const url = cut(raw.sourceUrl, 1000)
+  return {
+    id,
+    section,
+    title: cut(raw.title, 300) || '未命名文章',
+    titleZh: cut(raw.titleZh, 200),
+    work: '', workZh: '',
+    author: cut(raw.author, 100) || cut(raw.source, 120) || '未知来源',
+    authorZh: '',
+    authorDeath: '',
+    published: cut(raw.published, 40),
+    publishedDate: cut(raw.publishedDate, 10),
+    source: cut(raw.source, 120) || '未标注来源',
+    sourceUrl: /^https?:\/\//i.test(url) ? url : '',
+    license: ['public-domain', 'cc', 'personal', 'unknown'].includes(raw.license) ? raw.license : 'unknown',
+    region: '', era: '',
+    form: section,
+    themes: [], collection: '', excerpt: false,
+    partial: !!raw.partial,
+    truncated: !!raw.truncated,
+    level: level || 'B1',
+    levelAuto: ['A2', 'B1', 'B2', 'C1', 'C2'].includes(raw.levelAuto) ? raw.levelAuto : (level || 'B1'),
+    summary: cut(raw.summary, 500),
+    body,
+    translation: [], notes: [], hard: [],
+    metrics,
+    guid: cut(raw.guid, 300),
+    origin: cut(raw.origin, 20) || 'import',
+    importedAt: Number(raw.importedAt) || 0,
+  }
 }
 
 // 只保留最近 max 条缓存
@@ -708,6 +779,62 @@ export const store = {
       const p = Math.max(0, parseInt(para, 10) || 0)
       if (cur.last && cur.last.id === id && cur.last.para === p) return s
       return { ...s, reading: { ...cur, last: { id, para: p, at: Date.now() } } }
+    })
+  },
+  // 导入文章（自动按原文链接/标题去重，最多保留 MAX_IMPORTED 篇）
+  addReadingImported(list) {
+    const items = Array.isArray(list) ? list : []
+    const cur = mergeReading(state.reading)
+    const seen = new Set()
+    for (const a of cur.imported) { seen.add(dedupKey(a)); seen.add(a.id) }
+    let added = 0, skipped = 0
+    const merged = [...cur.imported]
+    for (const a of items) {
+      if (!a || !a.id || !Array.isArray(a.body) || !a.body.length) { skipped++; continue }
+      const k = dedupKey(a)
+      if (seen.has(k) || seen.has(a.id)) { skipped++; continue }
+      seen.add(k); seen.add(a.id)
+      merged.push(a)
+      added++
+    }
+    const before = merged.length
+    if (added) {
+      merged.sort((x, y) => {
+        const xd = x.publishedDate || (x.importedAt ? new Date(x.importedAt).toISOString().slice(0, 10) : '')
+        const yd = y.publishedDate || (y.importedAt ? new Date(y.importedAt).toISOString().slice(0, 10) : '')
+        if (xd !== yd) return yd.localeCompare(xd)
+        return (y.importedAt || 0) - (x.importedAt || 0)
+      })
+      const kept = merged.slice(0, MAX_IMPORTED)
+      setState((s) => ({ ...s, reading: { ...mergeReading(s.reading), imported: kept } }))
+      return { added, skipped, dropped: Math.max(0, before - kept.length) }
+    }
+    return { added: 0, skipped, dropped: 0 }
+  },
+  removeReadingImported(id) {
+    if (!id) return
+    setState((s) => {
+      const cur = mergeReading(s.reading)
+      if (!cur.imported.some((a) => a.id === id)) return s
+      const imported = cur.imported.filter((a) => a.id !== id)
+      const done = { ...cur.done }
+      delete done[id]
+      const last = cur.last && cur.last.id === id ? null : cur.last
+      return { ...s, reading: { ...cur, imported, done, last } }
+    })
+  },
+  // section 为空则清空全部导入文章；同时清理对应已读记录与续读位置
+  clearReadingImported(section) {
+    setState((s) => {
+      const cur = mergeReading(s.reading)
+      const removed = cur.imported.filter((a) => !section || a.section === section)
+      if (!removed.length) return s
+      const ids = new Set(removed.map((a) => a.id))
+      const imported = cur.imported.filter((a) => !ids.has(a.id))
+      const done = { ...cur.done }
+      for (const id of ids) delete done[id]
+      const last = cur.last && ids.has(cur.last.id) ? null : cur.last
+      return { ...s, reading: { ...cur, imported, done, last } }
     })
   },
   setReadingPref(patch) {

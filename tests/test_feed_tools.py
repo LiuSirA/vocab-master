@@ -1,0 +1,130 @@
+# 测试 NAS 抓取脚本 tools/fetch_feeds.py：本地 fixture RSS/Atom/OPML 生成同步 JSON、清洗、去重与合并
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import http.server
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+SCRIPT = ROOT / 'tools' / 'fetch_feeds.py'
+
+fails = []
+
+
+def check(name, cond, extra=''):
+    print(('PASS' if cond else 'FAIL') + ' - ' + name + (f' | {extra}' if extra else ''))
+    if not cond:
+        fails.append(name)
+
+
+RSS = '''<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:dc="http://purl.org/dc/elements/1.1/">
+<channel>
+  <title>VOA Learning English</title>
+  <link>https://learningenglish.voanews.com</link>
+  <item>
+    <title><![CDATA[Test Story One]]></title>
+    <link>https://learningenglish.voanews.com/a/test-one/100.html</link>
+    <guid>voa-100</guid>
+    <pubDate>Fri, 18 Dec 2026 12:00:00 GMT</pubDate>
+    <dc:creator>Anna Smith</dc:creator>
+    <content:encoded><![CDATA[<p>First paragraph of the test story with plenty of words for reading.</p><p>Second paragraph &amp; more text; script tags should be removed.</p><script>alert("x")</script>]]></content:encoded>
+  </item>
+  <item>
+    <title>Test Story Two</title>
+    <link>https://learningenglish.voanews.com/a/test-two/101.html</link>
+    <description><![CDATA[<p>Short second story body with a few words.</p>]]></description>
+  </item>
+</channel>
+</rss>'''
+
+ATOM = '''<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>NASA Science</title>
+  <link href="https://science.nasa.gov/" rel="alternate" type="text/html"/>
+  <entry>
+    <title>NASA Telescope Update</title>
+    <link rel="alternate" type="text/html" href="https://science.nasa.gov/telescope-update"/>
+    <id>urn:uuid:nasa-1</id>
+    <updated>2026-12-19T09:00:00Z</updated>
+    <author><name>NASA Team</name></author>
+    <summary>A short summary.</summary>
+    <content type="html"><![CDATA[<p>NASA paragraph one about the telescope.</p><p>NASA paragraph two with details.</p>]]></content>
+  </entry>
+</feed>'''
+
+
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+
+with tempfile.TemporaryDirectory() as td:
+    td = Path(td)
+    (td / 'rss.xml').write_text(RSS, encoding='utf-8')
+    (td / 'atom.xml').write_text(ATOM, encoding='utf-8')
+
+    srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), lambda *a, **k: Quiet(*a, directory=str(td), **k))
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        (td / 'feeds.opml').write_text(f'''<?xml version="1.0"?>
+<opml version="2.0"><head><title>Feeds</title></head><body>
+  <outline text="News">
+    <outline text="VOA" xmlUrl="http://127.0.0.1:{port}/rss.xml"/>
+  </outline>
+  <outline text="Science">
+    <outline text="NASA" xmlUrl="http://127.0.0.1:{port}/atom.xml"/>
+  </outline>
+</body></opml>''', encoding='utf-8')
+
+        def run(args):
+            return subprocess.run([sys.executable, str(SCRIPT)] + args, capture_output=True, text=True, timeout=60)
+
+        r = run(['--feed', (td / 'rss.xml').as_uri(), '--section', 'news', '--out', str(td / 'dry.json'), '--dry-run'])
+        check('dry-run 成功且不写文件', r.returncode == 0 and 'dry-run' in r.stdout, r.stdout.strip()[-80:])
+        check('dry-run 未生成文件', not (td / 'dry.json').exists())
+
+        out = td / 'news.json'
+        r = run(['--feed', (td / 'rss.xml').as_uri(), '--section', 'news', '--out', str(out), '--limit', '5'])
+        check('RSS file:// 抓取写入成功', r.returncode == 0 and out.exists(), (r.stdout + r.stderr).strip()[-120:])
+        data = json.loads(out.read_text(encoding='utf-8'))
+        arts = data.get('articles', [])
+        check('输出结构符合同步约定', data.get('version') == 1 and data.get('section') == 'news' and isinstance(arts, list), list(data.keys()))
+        check('抓到 2 篇且来源/许可正确', len(arts) == 2 and arts[0]['source'] == 'VOA Learning English' and arts[0]['license'] == 'public-domain', [(a["title"], a["license"]) for a in arts])
+        a0 = next((a for a in arts if a['title'] == 'Test Story One'), None)
+        check('正文清洗掉 HTML 与 script', a0 is not None and len(a0['body']) == 2 and not any('<' in p or 'alert' in p for p in a0['body']), a0['body'] if a0 else None)
+        meta_ok = bool(a0) and a0['author'] == 'Anna Smith' and a0['publishedDate'] == '2026-12-18' and a0['sourceUrl'].endswith('/100.html')
+        check('作者/日期/链接字段完整', meta_ok, {k: a0.get(k) for k in ('author', 'publishedDate', 'sourceUrl')} if a0 else None)
+
+        # 去重合并：相同源不新增
+        r = run(['--feed', (td / 'rss.xml').as_uri(), '--section', 'news', '--out', str(out), '--merge'])
+        data2 = json.loads(out.read_text(encoding='utf-8'))
+        check('--merge 重复抓取不新增', r.returncode == 0 and len(data2['articles']) == 2, len(data2['articles']))
+
+        # 再合并 Atom 源，新增 1 篇
+        r = run(['--feed', f'http://127.0.0.1:{port}/atom.xml', '--section', 'news', '--out', str(out), '--merge'])
+        data3 = json.loads(out.read_text(encoding='utf-8'))
+        check('--merge 合并新源新增 1 篇', r.returncode == 0 and len(data3['articles']) == 3 and any(a['title'] == 'NASA Telescope Update' for a in data3['articles']), [a['title'] for a in data3['articles']])
+        check('按发布日期倒序', data3['articles'][0]['publishedDate'] >= data3['articles'][-1]['publishedDate'], [a['publishedDate'] for a in data3['articles']])
+
+        # OPML 抓取 science 板块
+        sci = td / 'science.json'
+        r = run(['--opml', str(td / 'feeds.opml'), '--section', 'science', '--out', str(sci), '--max', '2'])
+        check('OPML 抓取成功', r.returncode == 0 and sci.exists(), (r.stdout + r.stderr).strip()[-120:])
+        sd = json.loads(sci.read_text(encoding='utf-8'))
+        check('science 板块与上限 2 生效', sd.get('section') == 'science' and len(sd['articles']) == 2 and all(a['section'] == 'science' for a in sd['articles']), (sd.get('section'), len(sd['articles'])))
+        check('科学源许可默认 unknown', any(a['license'] == 'unknown' for a in sd['articles']), [(a['license'], a['source']) for a in sd['articles']])
+
+        # 无参数错误提示
+        r = run([])
+        check('无订阅源时返回用法提示（退出码 2）', r.returncode == 2 and '--feed' in (r.stdout + r.stderr), r.returncode)
+    finally:
+        srv.shutdown()
+
+print('失败项:', fails)
+sys.exit(1 if fails else 0)
