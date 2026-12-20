@@ -348,3 +348,35 @@ export function sortArticles(articles, sortKey, rateOf) {
   }
   return list
 }
+
+// 句末缩写不切分（Mr. / Dr. / St. / etc. 等）
+const ABBREV_RE = /(?:^|[\s("'“‘])(?:mr|mrs|ms|dr|st|prof|sr|jr|rev|gen|col|capt|lt|sgt|no|vol|vs|etc|e\.g|i\.e|a\.m|p\.m|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\.$/i
+
+// 把英文段落拆成句子（供「逐句讲解」使用；保留段落内换行，支持诗歌分行）
+export function splitSentences(text) {
+  const str = String(text || '').replace(/[ \t]+/g, ' ').replace(/ *\n+ */g, '\n').trim()
+  if (!str) return []
+  const out = []
+  let start = 0
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i]
+    if (ch !== '.' && ch !== '!' && ch !== '?') continue
+    let end = i + 1
+    // 连续的句末标点（?! / ...）与省略号归入同一句
+    while (end < str.length && /[.!?…]/.test(str[end])) end++
+    // 紧跟的右引号、右括号归入本句
+    let closeEnd = end
+    while (closeEnd < str.length && /["'”’)\]]/.test(str[closeEnd])) closeEnd++
+    if (closeEnd < str.length && !/\s/.test(str[closeEnd])) { i = closeEnd - 1; continue }
+    const piece = str.slice(start, closeEnd).trim()
+    const head = piece.replace(/^["'“‘(\[]+/, '')
+    // 缩写与单字母首字母不切分
+    if (ch === '.' && (ABBREV_RE.test(piece) || /(?:^|\s)[A-Za-z]$/.test(head))) { i = closeEnd - 1; continue }
+    if (piece) out.push(piece)
+    start = closeEnd
+    i = closeEnd - 1
+  }
+  const tail = str.slice(start).trim()
+  if (tail) out.push(tail)
+  return out
+}

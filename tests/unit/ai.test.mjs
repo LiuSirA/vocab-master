@@ -6,6 +6,7 @@ import {
   buildMessages, buildDistractorMessages, buildStoryMessages, buildDiagnosisMessages,
   parseMnemonic, parseDistractorText, cleanText, normalizeContent, normalizeUsage,
   estimateTokens, splitSseLines, parseSseLine, shortHash,
+  buildExplainMessages, parseExplainText, localExplainText, normalizeSentence,
 } from '../../src/lib/aiCore.js'
 
 test('五种风格齐全且 styleInfo 兜底', () => {
@@ -145,4 +146,53 @@ test('用量归一化与 token 估算', () => {
   assert.ok(estimateTokens('a'.repeat(40)) === 10)
   assert.equal(shortHash('abc'), shortHash('abc'))
   assert.notEqual(shortHash('abc'), shortHash('abd'))
+})
+
+
+test('逐句讲解：提示词限定四段结构并带上下文', () => {
+  const msgs = buildExplainMessages({
+    sentence: '  The  crow  tried   everything.  ',
+    prev: 'A crow was thirsty.',
+    next: 'At last it flew away.',
+    title: 'The Crow and the Pitcher', titleZh: '乌鸦和水罐', author: '伊索',
+  })
+  assert.equal(msgs.length, 2)
+  assert.equal(msgs[0].role, 'system')
+  for (const tag of ['【直译】', '【结构】', '【词汇】', '【点拨】']) assert.ok(msgs[0].content.includes(tag), `缺少标签 ${tag}`)
+  const u = msgs[1].content
+  assert.ok(u.includes('《乌鸦和水罐》（The Crow and the Pitcher）') && u.includes('伊索'))
+  assert.ok(u.includes('上一句：A crow was thirsty.') && u.includes('下一句：At last it flew away.'))
+  assert.ok(u.includes('本句：The crow tried everything.'))
+  assert.equal(normalizeSentence(' a\n b  c '), 'a b c')
+  assert.ok(buildExplainMessages({ sentence: 'Hi.' })[1].content.includes('上一句：（无）'))
+})
+
+test('逐句讲解：解析【标签】分段与纯文本兜底', () => {
+  const secs = parseExplainText('【直译】乌鸦口渴了。\n【结构】主语 + 谓语。\n【词汇】crow = 乌鸦\n【点拨】注意并列。')
+  assert.deepEqual(secs.map((s) => s.title), ['直译', '结构', '词汇', '点拨'])
+  assert.equal(secs[0].body, '乌鸦口渴了。')
+  const plain = parseExplainText('这是一段没有标签的讲解。')
+  assert.equal(plain.length, 1)
+  assert.equal(plain[0].title, '讲解')
+  assert.deepEqual(parseExplainText(''), [])
+})
+
+test('逐句讲解：本地离线降级给出重点词汇与句式提示', () => {
+  const dict = {
+    crow: { w: 'crow', ph: 'krəʊ', t: ['n. 乌鸦'] },
+    pitcher: { w: 'pitcher', ph: 'ˈpɪtʃə', t: ['n. 水罐；投手'] },
+    water: { w: 'water', ph: 'ˈwɔːtə', t: ['n. 水'] },
+  }
+  const text = localExplainText('The crow saw a pitcher, which held a little water.', (w) => dict[w] || null)
+  assert.ok(text.includes('【重点词汇】') && text.includes('crow /krəʊ/：n. 乌鸦'))
+  assert.ok(text.includes('pitcher') && text.includes('水罐'))
+  assert.ok(text.includes('【句式提示】') && text.includes('定语）从句'))
+  assert.ok(text.includes('【说明】') && text.includes('OpenAI 兼容服务'))
+  const secs = parseExplainText(text)
+  assert.deepEqual(secs.map((s) => s.title), ['重点词汇', '句式提示', '说明'])
+  // 无词典命中时仍有可读提示
+  const none = localExplainText('Zzzz qqqq.', () => null)
+  assert.ok(none.includes('本句没有需要特别标注的词汇'))
+  const passive = localExplainText('The door was opened by a tall man with a long coat and an old hat.', () => null)
+  assert.ok(passive.includes('被动语态'))
 })

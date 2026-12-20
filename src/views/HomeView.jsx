@@ -3,6 +3,7 @@ import { ChevronRight, Flame, Target, Clock, BookOpen, BookOpenCheck, Sparkles, 
 import { useStore, store, todayStr } from '../lib/store.js'
 import { EXAMS, GROUPS, STAGE_OVERVIEW, useExamData } from '../lib/data.js'
 import { isNew, isDue, mastery, isWeak } from '../lib/fsrs.js'
+import READ from '../data/reading.json'
 
 function daysUntil(dateStr) {
   if (!dateStr) return null
@@ -229,7 +230,7 @@ export default function HomeView({ onNavigate }) {
         </button>
         <button className="quick-card quick-wide" onClick={() => onNavigate('reading')}>
           <div className="quick-icon amber"><BookOpenCheck size={20} /></div>
-          <div><strong>名著阅读</strong><span>世界名著公版原文 · 点词查义 · 参考译文</span></div>
+          <div><strong>名著阅读</strong><span>{READ.articles.length} 篇公版原著 · 点词查义 · 参考译文 · AI 逐句讲解</span></div>
           <ChevronRight size={16} />
         </button>
       </section>

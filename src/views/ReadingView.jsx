@@ -153,7 +153,7 @@ export default function ReadingView() {
     <div className="view reading-view">
       <header className="view-header">
         <h1>名著阅读</h1>
-        <p className="sub">世界名著 · {articles.length} 篇公版原文 · 点词查义 · 默认附中文参考译文</p>
+        <p className="sub">世界名著 · {articles.length} 篇公版原文 · 点词查义 · 中文参考译文 · AI 逐句讲解</p>
       </header>
 
       <section className="panel rd-stats">

@@ -8,9 +8,10 @@ import {
   buildMessages, buildDistractorMessages, buildStoryMessages, buildDiagnosisMessages,
   parseMnemonic, cleanText, normalizeContent, parseDistractorText, normalizeUsage,
   splitSseLines, parseSseLine, shortHash, estimateTokens,
+  buildExplainMessages, parseExplainText, localExplainText, normalizeSentence,
 } from './aiCore.js'
 
-export { AI_STYLES, styleInfo, parseMnemonic, cleanText, estimateTokens }
+export { AI_STYLES, styleInfo, parseMnemonic, parseExplainText, cleanText, estimateTokens }
 
 export const AI_PRESETS = [
   { key: 'openai', name: 'OpenAI', endpoint: 'https://api.openai.com/v1', model: 'gpt-4o-mini', needsKey: true },
@@ -69,6 +70,11 @@ export function storyKey(words, cfg) {
 
 export function diagnosisKey(summaryText, cfg) {
   return `dg|${shortHash(summaryText)}|${cacheScope(cfg)}`
+}
+
+// 逐句讲解缓存键：句子（归一化）+ 服务/模型/自定义提示词
+export function explainKey(sentence, cfg) {
+  return `ex|${shortHash(normalizeSentence(sentence))}|${cacheScope(cfg)}`
 }
 
 /* ======================= 本地离线引擎 ======================= */
@@ -393,4 +399,37 @@ export async function askDiagnosis({ summaryText, config, signal, onDelta, force
   const usage = normalizeUsage(r.usage, r.text, messages.map((m) => m.content).join('\n'))
   try { store.saveMnemonic(key, { t: r.text, u: usage, p: cfg.model || 'openai' }) } catch { /* ignore */ }
   return { text: r.text, usage, cached: false }
+}
+
+
+/**
+ * 阅读逐句讲解：
+ * - 本地引擎：离线给出重点词汇与句式提示（不联网、不缓存）
+ * - OpenAI 兼容服务：流式生成【直译】【结构】【词汇】【点拨】，按 句子+服务+模型 缓存，force 时重新生成
+ */
+export async function askExplain({ sentence, context, config, signal, onDelta, force = false }) {
+  const cfg = { ...AI_DEFAULT, ...(config || {}) }
+  const text = normalizeSentence(sentence)
+  if (!text) throw new Error('请选择要讲解的句子')
+  if (cfg.provider === 'local') {
+    const idx = getWordIndex()
+    const extra = context?.glossary || null
+    const out = localExplainText(text, (w) => idx.get(w) || (extra && extra[w]) || null)
+    onDelta?.(out, out)
+    return { text: out, usage: null, cached: false, key: null, local: true }
+  }
+  if (cfg.provider !== 'openai') throw new Error('AI 未启用')
+  const status = getAIStatus(cfg)
+  if (!status.ok) throw new Error(status.error)
+  const key = explainKey(text, cfg)
+  const hit = force ? null : store.getMnemonic(key)
+  if (hit?.t) {
+    onDelta?.(hit.t, hit.t)
+    return { text: hit.t, usage: hit.u || null, cached: true, key, local: false }
+  }
+  const messages = buildExplainMessages({ sentence: text, ...(context || {}) })
+  const r = await openaiChat({ cfg, messages, signal, onDelta })
+  const usage = normalizeUsage(r.usage, r.text, messages.map((m) => m.content).join('\n'))
+  try { store.saveMnemonic(key, { t: r.text, u: usage, p: cfg.model || 'openai' }) } catch { /* ignore */ }
+  return { text: r.text, usage, cached: false, key, local: false }
 }

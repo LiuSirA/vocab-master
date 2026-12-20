@@ -1,5 +1,6 @@
 // AI 助记的纯函数核心：词根词缀规则、本地离线引擎、提示词、结构化解析、SSE/用量处理
 // 不依赖浏览器或词库 JSON，可在 Node 中直接做单元测试（见 tests/unit/ai.test.mjs）
+import { tokens, wordForms, wordKey } from './reading.js'
 
 export const ENGINE_VERSION = 2
 
@@ -544,4 +545,92 @@ export function shortHash(str) {
   const s = String(str || '')
   for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0
   return h.toString(36)
+}
+
+
+/* ======================= 阅读：逐句讲解 ======================= */
+
+// 句子空白归一（用于提示词、缓存键、展示）
+export function normalizeSentence(s) {
+  return String(s || '').replace(/\s+/g, ' ').trim()
+}
+
+// 逐句讲解提示词：固定【直译】【结构】【词汇】【点拨】四段，便于结构化渲染与流式增量解析
+export function buildExplainMessages(payload = {}) {
+  const { sentence = '', prev = '', next = '', title = '', titleZh = '', author = '' } = payload
+  const system = [
+    '你是一名英语阅读精讲助手，用简体中文逐句讲解英文原文。',
+    '用户会给出篇目、上一句、本句、下一句。请只讲解「本句」，结合上下文判断指代与语气。',
+    '输出格式要求（严格遵守）：每个分点必须以【标签】开头并独占行首，标签固定使用：【直译】【结构】【词汇】【点拨】，每个标签只出现一次，正文紧跟在标签后。',
+    '【直译】给本句自然准确的中文翻译；【结构】用一两句话讲清主干、从句、非谓语或特殊句式；【词汇】挑 1-3 个关键词或短语，写成“词/短语 = 含义”；【点拨】给一句理解要点或仿写提示。总字数 260 字以内。',
+    '不要输出 Markdown 标题、加粗符号（**）或客套话；不确定的地方直说，不要编造。',
+  ].join('\n')
+  const name = titleZh && title ? `《${titleZh}》（${title}）` : (titleZh || title || '')
+  const user = [
+    `篇目：${name}${author ? ` · ${author}` : ''}`,
+    `上一句：${prev ? normalizeSentence(prev) : '（无）'}`,
+    `本句：${normalizeSentence(sentence)}`,
+    `下一句：${next ? normalizeSentence(next) : '（无）'}`,
+    '请讲解「本句」。',
+  ].join('\n')
+  return [
+    { role: 'system', content: system },
+    { role: 'user', content: user },
+  ]
+}
+
+// 把讲解文本解析为分段（复用【标签】解析；纯文本时归为「讲解」）
+export function parseExplainText(text) {
+  const sections = parseMnemonic(text)
+  if (!sections.length) return []
+  return sections.map((s) => ({ title: s.title || '讲解', body: s.body || '' }))
+}
+
+// 本地离线讲解（降级模式）：按词典列出重点词 + 规则化句式提示，不联网、不调用模型
+const EXPLAIN_SKIP = new Set((
+  'this that these those have has had been being were was are with from they them their there here what when where which while would could should about after before because through during without between another other every still just only also very much many some more most such even ever never always often shall must might ought into onto upon over under again then than himself herself itself myself yourself themselves ourselves ' +
+  'the and for but not all any can may did does too her his its she him you your our out off who whom whose why how now yet nor per via'
+).split(/\s+/))
+
+export function localExplainText(sentence, lookup) {
+  const s = normalizeSentence(sentence)
+  const toks = tokens(s)
+  const seen = new Set()
+  const items = []
+  for (const t of toks) {
+    if (t.length < 3) continue
+    const k = wordKey(t)
+    if (seen.has(k) || EXPLAIN_SKIP.has(k)) continue
+    seen.add(k)
+    let hit = null
+    // 优先查词形还原后的原形，再退回表面形式（避免 saw 被释为“锯子”）
+    const forms = wordForms(t)
+    for (const f of [...forms.slice(1), ...forms.slice(0, 1)]) {
+      const e = typeof lookup === 'function' ? lookup(f) : null
+      if (e) { hit = e; break }
+    }
+    if (!hit) continue
+    const word = hit.w || k
+    const ph = hit.ph ? ` /${hit.ph}/` : ''
+    const t0 = Array.isArray(hit.t) ? hit.t[0] : (hit.t || '')
+    items.push(`${word}${ph}：${String(t0).split(/[；;]/)[0]}`)
+    if (items.length >= 6) break
+  }
+  const lower = s.toLowerCase()
+  const hints = []
+  if (toks.length >= 22) hints.push('句子较长：先找出主语和谓语，再把从句、插入语单独拎出来。')
+  if (/(^|[\s,;])(which|that|who|whom|whose)\b/.test(lower)) hints.push('含关系（定语）从句：留意 which/that/who 指代前面的哪个词。')
+  if (/^(if|when|while|although|though|because|since|unless|whether)\b/.test(lower)) hints.push('句首是从属连词引导的状语从句，主句在后面。')
+  if (/\b(be|is|are|was|were|been|being)\s+\w+(ed|en)\b/.test(lower)) hints.push('含被动语态（be + 过去分词）。')
+  if (/[—–]/.test(s)) hints.push('破折号后面是对前面的补充说明或语气转折。')
+  if (/\b(not|never|nothing|nobody|hardly|scarcely)\b/.test(lower)) hints.push('含否定词：注意否定的范围和语气。')
+  if (!hints.length) hints.push('按“主语—谓语—宾语/表语”的顺序读，留意时态和固定搭配。')
+  return [
+    '【重点词汇】',
+    items.length ? items.join('\n') : '本句没有需要特别标注的词汇。',
+    '【句式提示】',
+    ...hints.slice(0, 2).map((h, i) => `${i + 1}. ${h}`),
+    '【说明】',
+    '当前为本地离线引擎，仅提供词汇与句式提示；在「设置 → AI 服务」配置 OpenAI 兼容服务后，可获得逐句参考译文与语法精讲。',
+  ].join('\n')
 }

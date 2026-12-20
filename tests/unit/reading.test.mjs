@@ -6,7 +6,7 @@ import {
   LEVELS, FORMS, THEMES, REGIONS, ERAS, SORTS, LENGTH_TIERS,
   labelOf, lengthTier, wordKey, tokens, tokenize, wordForms, isCovered,
   articleText, calcMetrics, calcCoverage, estimateLevel, estimateMinutes,
-  bankStats, collectionProgress, overallStats, filterArticles, sortArticles,
+  bankStats, collectionProgress, overallStats, filterArticles, sortArticles, splitSentences,
 } from '../../src/lib/reading.js'
 
 const READ = JSON.parse(fs.readFileSync(new URL('../../src/data/reading.json', import.meta.url), 'utf8'))
@@ -164,10 +164,29 @@ test('栏目常量完整且篇幅分档正确', () => {
   assert.equal(lengthTier(2146), 'long')
 })
 
-test('reading.json 数据完整性：20 篇公版名著、字段齐全、译文分段对齐', () => {
+test('分句 splitSentences：缩写/引号/省略号不误切、保留原文', () => {
+  const s = 'Mr. Smith went to St. Louis. He said, "Really?" Then he left! Wait... what happened? (It was 3.5 p.m. on Jan. 1, 2020.)'
+  const arr = splitSentences(s)
+  assert.ok(arr.includes('Mr. Smith went to St. Louis.'), JSON.stringify(arr))
+  assert.ok(arr.includes('He said, "Really?"'), JSON.stringify(arr))
+  assert.ok(arr.includes('Then he left!'), JSON.stringify(arr))
+  assert.ok(arr.some((x) => x.includes('3.5 p.m. on Jan. 1, 2020.')), JSON.stringify(arr))
+  assert.equal(arr.join(' ').replace(/\s+/g, ' '), s.replace(/\s+/g, ' '))
+  assert.deepEqual(splitSentences(''), [])
+  assert.deepEqual(splitSentences('  Hello\nworld  '), ['Hello\nworld'])
+  // 全部篇目分句后不丢文本
+  for (const a of ARTICLES) {
+    for (const p of a.body) {
+      const norm = p.replace(/\s+/g, ' ').trim()
+      assert.equal(splitSentences(p).join(' ').replace(/\s+/g, ' ').trim(), norm, `${a.id} 分句丢文本`)
+    }
+  }
+})
+
+test('reading.json 数据完整性：32 篇公版名著、字段齐全、译文分段对齐', () => {
   assert.equal(READ.version, 1)
   assert.equal(READ.sections[0].key, 'classics')
-  assert.equal(ARTICLES.length, 20)
+  assert.equal(ARTICLES.length, 32)
   const ids = new Set()
   let words = 0
   const levelCount = {}
@@ -200,13 +219,18 @@ test('reading.json 数据完整性：20 篇公版名著、字段齐全、译文�
     levelCount[a.level] = (levelCount[a.level] || 0) + 1
     words += m.words
   }
-  assert.ok(words > 15000, `总词数偏少：${words}`)
+  assert.ok(words > 28000, `总词数偏少：${words}`)
   // 各难度档均有篇目，且以人工复核覆盖自动估算的篇目保留 levelAuto 供对照
   for (const l of LEVELS) assert.ok(levelCount[l.key] >= 1, `难度 ${l.key} 没有篇目`)
-  assert.ok(levelCount.A2 >= 2 && levelCount.B1 >= 4 && levelCount.B2 >= 4 && levelCount.C1 >= 3)
+  assert.ok(levelCount.A2 >= 5 && levelCount.B1 >= 6 && levelCount.B2 >= 6 && levelCount.C1 >= 5, JSON.stringify(levelCount))
   assert.ok(ARTICLES.some((a) => a.level !== a.levelAuto), '应存在人工复核修正的难度')
   // 合集与词表
-  assert.deepEqual(READ.collections.map((c) => c.key), ['aesop', 'andersen'])
+  assert.deepEqual(READ.collections.map((c) => c.key), ['aesop', 'andersen', 'grimm'])
+  // 新增篇目覆盖：更多寓言/格林童话/短篇及公版来源链接
+  for (const id of ['aesop-crow-pitcher', 'grimm-little-red-cap', 'grimm-hansel-gretel', 'ohenry-after-twenty-years', 'saki-story-teller', 'london-to-build-fire', 'andersen-emperor-clothes']) {
+    assert.ok(ARTICLES.some((a) => a.id === id), `缺少篇目 ${id}`)
+  }
+  assert.ok(ARTICLES.some((a) => /ebooks\/2429/.test(a.sourceUrl)), '缺少杰克·伦敦来源链接')
   assert.ok(Object.keys(READ.glossary).length > 100)
   const g = Object.values(READ.glossary)[0]
   assert.ok(g && typeof g.t === 'string' && g.t.length > 0)

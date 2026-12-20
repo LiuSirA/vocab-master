@@ -23,6 +23,7 @@ CASES = [
     ('round3', 'test_round3.py'),            # 多账户/备份/暗黑/AI 等综合回归
     ('cet_versions', 'test_cet_versions.py'),  # 大纲词库与各教材词汇量
     ('reading', 'test_reading.py'),            # 名著阅读：书单/筛选/点词查义/译文/进度
+    ('reading_ai', 'test_reading_ai.py'),      # 阅读 AI 逐句讲解：离线降级/流式/缓存/重新生成
     ('round5', 'test_round5.py'),            # 口语并入学习页
     ('review_fixes', 'test_review_fixes.py'),  # 备份脱敏/恢复回滚/麦克风竞态
     ('e2e_findings', 'test_e2e_findings.py'),  # 审查发现 P2-1/P3-1/P3-2/P3-3 复现与修复回归
