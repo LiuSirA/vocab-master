@@ -245,13 +245,16 @@ export default function ArticleReader({
       if (!readyRef.current || timer) return
       timer = setTimeout(() => {
         timer = null
+        // 长文（整本名著）段落多：用二分查找定位当前段落，避免每次滚动遍历全部段落
         const els = paraRefs.current
         let idx = 0
-        for (let i = 0; i < els.length; i++) {
-          const el = els[i]
-          if (!el) continue
-          if (el.getBoundingClientRect().top <= 140) idx = i
-          else break
+        let lo = 0
+        let hi = els.length - 1
+        while (lo <= hi) {
+          const mid = (lo + hi) >> 1
+          const el = els[mid]
+          if (!el) { lo = mid + 1; continue }
+          if (el.getBoundingClientRect().top <= 140) { idx = mid; lo = mid + 1 } else hi = mid - 1
         }
         if (idx !== lastSaved.current) {
           lastSaved.current = idx
@@ -518,7 +521,7 @@ export default function ArticleReader({
         </p>
       ) : (
         <p className="rd-source">
-          原文：{article.source}（公有领域，Project Gutenberg）· <a href={article.sourceUrl} target="_blank" rel="noreferrer">原始出处</a> · 中文导读、参考译文与注解由本应用编写，仅供学习参考；难度为估算，非权威分级。
+          原文：{article.source}（公有领域，Project Gutenberg）· <a href={article.sourceUrl} target="_blank" rel="noreferrer">原始出处</a> · 中文导读、参考译文与注解由本应用编写或整理（部分长文参考译文由机器翻译辅助），仅供学习参考；难度为估算，非权威分级。
         </p>
       )}
 

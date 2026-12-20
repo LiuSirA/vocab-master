@@ -131,7 +131,7 @@ try:
 
         pg.locator('.nav-item').nth(2).click(); pg.wait_for_timeout(600)
         check('阅读页提供 3 个板块标签', pg.locator('.rd-board').count() == 3, pg.locator('.rd-board').all_inner_texts())
-        check('默认仍是世界名著 32 篇', pg.locator('.rd-card').count() == 32 and '名著阅读' in pg.locator('.view-header h1').inner_text())
+        check('默认仍是世界名著 40 篇', pg.locator('.rd-card').count() == 40 and '名著阅读' in pg.locator('.view-header h1').inner_text())
 
         pg.locator('.rd-board', has_text='英语新闻').click(); pg.wait_for_timeout(400)
         check('切换到英语新闻板块', pg.locator('.view-header h1').inner_text() == '英语新闻' and pg.locator('.rd-imp-empty').count() == 1)

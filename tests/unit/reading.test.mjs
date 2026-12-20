@@ -221,10 +221,10 @@ test('导入文章筛选与排序：来源、已读状态、关键词、最新/�
   assert.deepEqual(filterImported(list, { query: 'zzz' }, done), [])
 })
 
-test('reading.json 数据完整性：32 篇公版名著、字段齐全、译文分段对齐', () => {
+test('reading.json 数据完整性：40 篇公版名著全本、字段齐全、译文分段对齐', () => {
   assert.equal(READ.version, 1)
   assert.equal(READ.sections[0].key, 'classics')
-  assert.equal(ARTICLES.length, 32)
+  assert.equal(ARTICLES.length, 40)
   const ids = new Set()
   let words = 0
   const levelCount = {}
@@ -257,7 +257,7 @@ test('reading.json 数据完整性：32 篇公版名著、字段齐全、译文�
     levelCount[a.level] = (levelCount[a.level] || 0) + 1
     words += m.words
   }
-  assert.ok(words > 28000, `总词数偏少：${words}`)
+  assert.ok(words > 500000, `总词数偏少：${words}`)
   // 各难度档均有篇目，且以人工复核覆盖自动估算的篇目保留 levelAuto 供对照
   for (const l of LEVELS) assert.ok(levelCount[l.key] >= 1, `难度 ${l.key} 没有篇目`)
   assert.ok(levelCount.A2 >= 5 && levelCount.B1 >= 6 && levelCount.B2 >= 6 && levelCount.C1 >= 5, JSON.stringify(levelCount))
@@ -265,10 +265,23 @@ test('reading.json 数据完整性：32 篇公版名著、字段齐全、译文�
   // 合集与词表
   assert.deepEqual(READ.collections.map((c) => c.key), ['aesop', 'andersen', 'grimm'])
   // 新增篇目覆盖：更多寓言/格林童话/短篇及公版来源链接
-  for (const id of ['aesop-crow-pitcher', 'grimm-little-red-cap', 'grimm-hansel-gretel', 'ohenry-after-twenty-years', 'saki-story-teller', 'london-to-build-fire', 'andersen-emperor-clothes']) {
+  for (const id of ['aesop-crow-pitcher', 'grimm-little-red-cap', 'grimm-hansel-gretel', 'ohenry-after-twenty-years', 'saki-story-teller', 'london-to-build-fire', 'andersen-emperor-clothes',
+    'sewell-black-beauty', 'conan-doyle-scandal-bohemia', 'conan-doyle-red-headed-league', 'conan-doyle-blue-carbuncle', 'conan-doyle-speckled-band',
+    'wells-time-machine', 'stevenson-jekyll-hyde', 'baum-wizard-oz']) {
     assert.ok(ARTICLES.some((a) => a.id === id), `缺少篇目 ${id}`)
   }
   assert.ok(ARTICLES.some((a) => /ebooks\/2429/.test(a.sourceUrl)), '缺少杰克·伦敦来源链接')
+  // 完整版新作与补齐：主要短篇/中篇不再标节选，福尔摩斯与黑骏马为完整全文
+  for (const id of ['maupassant-necklace', 'london-to-build-fire', 'carroll-alice-ch1', 'austen-pride-ch1', 'dickens-carol-stave1', 'shelley-frankenstein-ch5', 'stevenson-treasure-ch1',
+    'sewell-black-beauty', 'conan-doyle-scandal-bohemia', 'conan-doyle-red-headed-league', 'conan-doyle-blue-carbuncle', 'conan-doyle-speckled-band',
+    'wells-time-machine', 'stevenson-jekyll-hyde', 'baum-wizard-oz']) {
+    const a = ARTICLES.find((x) => x.id === id)
+    assert.ok(a && a.excerpt === false, `${id} 应为完整版`)
+  }
+  assert.ok(ARTICLES.find((a) => a.id === 'sewell-black-beauty').metrics.words > 50000, '黑骏马应为全本')
+  assert.ok(ARTICLES.find((a) => a.id === 'conan-doyle-scandal-bohemia').metrics.words > 7000, '福尔摩斯应为完整短篇')
+  assert.ok(ARTICLES.find((a) => a.id === 'austen-pride-ch1').metrics.words > 120000, '傲慢与偏见应为全本')
+  assert.ok(ARTICLES.every((a) => a.excerpt === false), '不应再有节选篇目')
   assert.ok(Object.keys(READ.glossary).length > 100)
   const g = Object.values(READ.glossary)[0]
   assert.ok(g && typeof g.t === 'string' && g.t.length > 0)

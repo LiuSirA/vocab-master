@@ -84,7 +84,7 @@ export const FORMS = [
   { key: 'fable', name: '寓言' },
   { key: 'fairy', name: '童话' },
   { key: 'short', name: '短篇小说' },
-  { key: 'novel', name: '长篇小说节选' },
+  { key: 'novel', name: '长篇小说' },
   { key: 'poem', name: '诗歌' },
   { key: 'speech', name: '演讲' },
 ]
