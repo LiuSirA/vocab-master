@@ -9,6 +9,7 @@ import AssessmentView from './views/AssessmentView.jsx'
 import SettingsView from './views/SettingsView.jsx'
 import ReadingView from './views/ReadingView.jsx'
 import LanLoginView from './views/LanLoginView.jsx'
+import ConversationView from './views/ConversationView.jsx'
 import * as remote from './lib/remote.js'
 import { RefreshCw } from 'lucide-react'
 
@@ -138,6 +139,7 @@ export default function App() {
     <div className="app">
       <main className="main-content" key={activeId}>
         {tab === 'home' && <HomeView onNavigate={go} />}
+        {tab === 'conversation' && <ConversationView onBack={() => setTab('home')} />}
         {tab === 'study' && <StudyView initialMode={studyInit} onConsumedInitialMode={() => setStudyInit(null)} />}
         {tab === 'reading' && <ReadingView />}
         {tab === 'wordbook' && <WordbookView onNavigate={go} />}

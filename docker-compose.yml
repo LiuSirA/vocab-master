@@ -1,0 +1,57 @@
+# 词海 Vocab Master —— 一键启动（仅词海）
+#   docker compose up -d
+# 访问 http://<NAS地址>:8787/ ，首次打开创建管理员（无默认账号/密码）。
+#
+# 需要局域网语音识别（方案 A）时，追加 speaches：
+#   docker compose --profile asr up -d
+# 还需要本地对话大模型（Ollama）时：
+#   docker compose --profile asr --profile llm up -d
+# 词海会自动用 http://speaches:8000/v1 作为 /api/asr 后端（见 environment）。
+
+services:
+  cihai:
+    build: .
+    image: cihai-vocab:local
+    container_name: cihai
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    volumes:
+      - cihai-data:/data
+    environment:
+      # 语音识别：默认关闭（走浏览器识别/文字输入）。启用 speaches 时，在 .env 里设
+      #   VOCAB_HUB_ASR_URL=http://speaches:8000/v1
+      # 然后用 docker compose --profile asr up -d 启动。
+      VOCAB_HUB_ASR_URL: ${VOCAB_HUB_ASR_URL:-}
+      # 固定访问令牌强烈建议通过 .env 设置 VOCAB_HUB_TOKEN；留空则自动生成并写入 /data/hub_token
+      VOCAB_HUB_TOKEN: ${VOCAB_HUB_TOKEN:-}
+
+  # 方案 A：本地语音识别（OpenAI 兼容 /v1/audio/transcriptions），音频不出局域网
+  speaches:
+    image: ghcr.io/speaches-ai/speaches:latest-cpu
+    container_name: cihai-speaches
+    restart: unless-stopped
+    profiles: ["asr"]
+    volumes:
+      - speaches-cache:/home/ubuntu/.cache/huggingface/hub
+    environment:
+      PRELOAD_MODELS: '["Systran/faster-whisper-base"]'
+    # 不映射端口到宿主机，仅容器内通过 http://speaches:8000 访问
+
+  # 可选：本地对话大模型（词海设置里填 http://ollama:11434/v1，模型如 qwen2.5:3b）
+  ollama:
+    image: ollama/ollama:latest
+    container_name: cihai-ollama
+    restart: unless-stopped
+    profiles: ["llm"]
+    volumes:
+      - ollama-data:/root/.ollama
+    environment:
+      OLLAMA_HOST: 0.0.0.0:11434
+      # 浏览器跨源调用需允许词海页面来源；按需收紧
+      OLLAMA_ORIGINS: "*"
+
+volumes:
+  cihai-data:
+  speaches-cache:
+  ollama-data:

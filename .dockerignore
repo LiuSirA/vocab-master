@@ -1,0 +1,10 @@
+node_modules/
+.git/
+tests/
+*.zip
+tools/new-items.json
+tools/nas-hub.json
+__pycache__/
+*.pyc
+*.md
+!部署说明.md

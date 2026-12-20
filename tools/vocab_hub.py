@@ -28,6 +28,7 @@
   - 日志只记录方法/路径/状态码/耗时，不记录令牌。
 """
 import argparse
+import base64
 import datetime
 import hmac
 import json
@@ -39,6 +40,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -53,6 +56,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 MAX_BODY = 4096
 AUTH_MAX_BODY = 8192
 STATE_MAX_BODY = 8 * 1024 * 1024
+ASR_MAX_BODY = 8 * 1024 * 1024      # /api/asr 音频上限（与状态一致）
+ASR_TIMEOUT = 40                    # 转发到语音识别服务的超时秒数
 DEFAULT_REFRESH_TIMEOUT = 12
 SECTIONS = ('news', 'science')
 AUTH_MAX_FAILS = 8       # 同一客户端 IP 在窗口内允许的令牌失败次数
@@ -120,7 +125,8 @@ class Hub(object):
     def __init__(self, vocab_dir, config, fetch_script, report_path, token,
                  job_timeout=240, refresh_timeout=DEFAULT_REFRESH_TIMEOUT,
                  token_source='env', token_file='', auth_max_fails=AUTH_MAX_FAILS,
-                 data_dir='~/.vocab_hub'):
+                 data_dir='~/.vocab_hub', asr_url=''):
+        self.asr_url = self._normalize_asr_url(asr_url)
         self.vocab_dir = os.path.abspath(vocab_dir)
         self.config = os.path.abspath(config)
         self.fetch_script = os.path.abspath(fetch_script)
@@ -140,6 +146,70 @@ class Hub(object):
         # 局域网账户（密码哈希/会话/学习状态），独立于上面的抓取访问令牌
         self.data_dir = os.path.abspath(os.path.expanduser(data_dir))
         self.accounts = AccountStore(self.data_dir)
+
+    @staticmethod
+    def _normalize_asr_url(raw):
+        """把 ASR 基址归一为 Speaches 的 transcriptions 端点；空值表示未启用。
+        支持传 http://host:8000 或 http://host:8000/v1 或完整 /v1/audio/transcriptions。"""
+        s = str(raw or '').strip()
+        if not s:
+            return ''
+        s = s.rstrip('/')
+        if s.endswith('/audio/transcriptions'):
+            return s
+        if s.endswith('/v1'):
+            return s + '/audio/transcriptions'
+        return s + '/v1/audio/transcriptions'
+
+    def asr_status(self):
+        return {'available': bool(self.asr_url)}
+
+    def asr_transcribe(self, audio_bytes, filename='utterance.webm', mime='audio/webm', language='en-US'):
+        """把音频转发到本地语音识别服务（OpenAI 兼容 /v1/audio/transcriptions）。
+        使用标准库构造 multipart/form-data；返回识别出的文本。"""
+        if not self.asr_url:
+            raise ValueError('未配置语音识别服务（--asr-url）')
+        boundary = '----VocabAsr' + secrets.token_hex(8)
+        parts = []
+        def add_field(name, value):
+            parts.append(
+                ('--' + boundary + '\r\n'
+                 'Content-Disposition: form-data; name="' + name + '"\r\n\r\n'
+                 + str(value) + '\r\n').encode('utf-8')
+            )
+        add_field('model', 'Systran/faster-whisper-base')
+        add_field('language', str(language or 'en-US').split('-')[0][:2])
+        parts.append(
+            ('--' + boundary + '\r\n'
+             'Content-Disposition: form-data; name="file"; filename="' + str(filename or 'utterance.webm') + '"\r\n'
+             'Content-Type: ' + str(mime or 'audio/webm') + '\r\n\r\n').encode('utf-8')
+        )
+        parts.append(audio_bytes)
+        parts.append(('\r\n--' + boundary + '--\r\n').encode('utf-8'))
+        body = b''.join(parts)
+        req = urllib.request.Request(
+            self.asr_url, data=body, method='POST',
+            headers={'Content-Type': 'multipart/form-data; boundary=' + boundary},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=ASR_TIMEOUT) as resp:
+                raw = resp.read().decode('utf-8', 'replace')
+        except urllib.error.HTTPError as e:
+            detail = ''
+            try:
+                detail = e.read().decode('utf-8', 'replace')[:160]
+            except Exception:
+                pass
+            raise RuntimeError(f'语音识别服务返回 HTTP {e.code}' + (f'：{detail}' if detail else ''))
+        except Exception as e:
+            raise RuntimeError('无法连接语音识别服务：' + (e.reason if hasattr(e, 'reason') else str(e)))
+        # Speaches/OpenAI 兼容响应既可能是 {"text": "..."} 也可能是纯文本
+        try:
+            j = json.loads(raw)
+            text = j.get('text') if isinstance(j, dict) else (j if isinstance(j, str) else '')
+        except Exception:
+            text = raw
+        return str(text or '').strip()
 
     def reload_token(self):
         """SIGHUP/轮换：令牌来自文件时重新读取；环境变量来源不热更新。"""
@@ -394,6 +464,38 @@ class HubHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    def _serve_static(self, path):
+        """提供词海单文件页面与静态 JSON（Docker 部署时 Hub 兼作 Web 服务）。
+        只服务词海目录内的白名单文件，防止路径穿越；鉴权接口/api 不在白名单。"""
+        vocab_dir = self.server.hub.vocab_dir
+        name = path.lstrip('/') or 'index.html'
+        if name in ('', 'index.html'):
+            name = 'index.html'
+        # 仅允许白名单：单页与抓取报告 JSON，禁止子目录与 ..
+        allowed = {'index.html', 'news.json', 'science.json'}
+        if name not in allowed or '/' in name or '\\' in name or '..' in name:
+            return self._send(404, {'ok': False, 'error': 'not_found', 'message': '文件不存在'})
+        full = os.path.join(vocab_dir, name)
+        if not os.path.isfile(full):
+            return self._send(404, {'ok': False, 'error': 'not_found', 'message': '文件不存在'})
+        try:
+            with open(full, 'rb') as f:
+                data = f.read()
+        except OSError:
+            return self._send(404, {'ok': False, 'error': 'not_found', 'message': '文件不存在'})
+        ctype = 'text/html; charset=utf-8' if name.endswith('.html') else 'application/json; charset=utf-8'
+        self.send_response(200)
+        self.send_header('Content-Type', ctype)
+        self.send_header('Content-Length', str(len(data)))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.end_headers()
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
     def _bearer_token(self):
         header = self.headers.get('Authorization', '')
         prefix = 'Bearer '
@@ -538,6 +640,10 @@ class HubHandler(BaseHTTPRequestHandler):
         if path == '/health':
             return self._send(200, {'ok': True, 'service': SERVICE, 'version': VERSION, 'time': utc_now()})
 
+        if path == '/api/asr/status':
+            # 是否启用局域网语音识别（配置了 --asr-url）。无需鉴权，供前端选择输入通道。
+            return self._send(200, {'ok': True, **hub.asr_status()})
+
         if path == '/api/auth/status':
             st = accounts.status()
             return self._send(200, {'ok': True, 'needsSetup': st['needsSetup'],
@@ -588,6 +694,9 @@ class HubHandler(BaseHTTPRequestHandler):
                                   {'Allow': 'POST'})
             return self._send(404, {'ok': False, 'error': 'not_found', 'message': '接口不存在'})
 
+        # 非 /api 路径：提供词海单文件页面（Docker 部署时 Hub 兼作 Web 服务）
+        if not path.startswith('/api'):
+            return self._serve_static(path)
         return self._send(404, {'ok': False, 'error': 'not_found', 'message': '接口不存在'})
 
     def do_POST(self):
@@ -609,6 +718,32 @@ class HubHandler(BaseHTTPRequestHandler):
             if err:
                 return self._send_body_error(err)
             return self._auth_login(path, body)
+
+        if path == '/api/asr':
+            user, _tok = self._require_session()
+            if not user:
+                return
+            body, err = self._read_json_body(required=True, limit=ASR_MAX_BODY)
+            if err:
+                return self._send_body_error(err)
+            if not hub.asr_url:
+                return self._send(503, {'ok': False, 'error': 'asr_not_configured',
+                                        'message': '未配置语音识别服务，请改用文字输入'})
+            audio_b64 = str(body.get('audio') or '')
+            if not audio_b64:
+                return self._send(400, {'ok': False, 'error': 'bad_request', 'message': '缺少音频内容'})
+            try:
+                audio_bytes = base64.b64decode(audio_b64, validate=True)
+            except Exception:
+                return self._send(400, {'ok': False, 'error': 'bad_request', 'message': '音频内容不是合法 base64'})
+            if not audio_bytes or len(audio_bytes) > ASR_MAX_BODY:
+                return self._send(413, {'ok': False, 'error': 'too_large', 'message': '音频过大'})
+            try:
+                text = hub.asr_transcribe(audio_bytes, filename=body.get('filename') or 'utterance.webm',
+                                          mime=body.get('mime') or 'audio/webm', language=body.get('language') or 'en-US')
+            except Exception as e:
+                return self._send(502, {'ok': False, 'error': 'asr_failed', 'message': str(e)[:200]})
+            return self._send(200, {'ok': True, 'text': text})
 
         if path == '/api/auth/logout':
             user, tok = self._require_session()
@@ -806,6 +941,8 @@ def build_arg_parser():
                     help='访问令牌文件（默认 ~/.vocab_hub_token；不存在时自动生成，权限 600）')
     ap.add_argument('--data-dir', default=os.environ.get('VOCAB_HUB_DATA_DIR', '~/.vocab_hub'),
                     help='局域网账户与学习数据目录（默认 ~/.vocab_hub；users.json 与 states/ 以 600 权限保存）')
+    ap.add_argument('--asr-url', default=os.environ.get('VOCAB_HUB_ASR_URL', ''),
+                    help='局域网语音识别服务地址（如 http://speaches:8000/v1；设置后启用 /api/asr 代理）')
     ap.add_argument('--job-timeout', type=int, default=240, help='单次抓取子进程超时秒数（默认 240）')
     ap.add_argument('--refresh-timeout', type=int, default=DEFAULT_REFRESH_TIMEOUT,
                     help='每个订阅源的抓取超时秒数（默认 12，请求体可覆盖 5~30）')
@@ -843,7 +980,8 @@ def main(argv=None):
               job_timeout=args.job_timeout, refresh_timeout=args.refresh_timeout,
               token_source=('env' if token_from_env else 'file'),
               token_file=os.path.abspath(os.path.expanduser(args.token_file)),
-              data_dir=os.path.abspath(os.path.expanduser(args.data_dir)))
+              data_dir=os.path.abspath(os.path.expanduser(args.data_dir)),
+              asr_url=args.asr_url)
     try:
         httpd = HubServer((args.host, args.port), HubHandler, hub)
     except OSError as e:
@@ -865,6 +1003,7 @@ def main(argv=None):
     print(f'[hub] 词海目录：{vocab_dir}', flush=True)
     print(f'[hub] 抓取配置：{config}', flush=True)
     print(f'[hub] 账户数据目录：{hub.data_dir}', flush=True)
+    print(f'[hub] 局域网语音识别：' + (hub.asr_url if hub.asr_url else '未配置（前端将降级为浏览器识别/文字输入）'), flush=True)
     print(f'[hub] 令牌来源：{token_src}'
           + ('（可改令牌文件后发送 SIGHUP 热轮换）' if hub.token_source == 'file' else '（环境变量；轮换需重启）'),
           flush=True)

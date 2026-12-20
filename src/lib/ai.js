@@ -14,6 +14,7 @@ import {
 export { AI_STYLES, styleInfo, parseMnemonic, parseExplainText, cleanText, estimateTokens }
 
 export const AI_PRESETS = [
+  { key: 'doubao', name: '豆包（火山方舟）', endpoint: 'https://ark.cn-beijing.volces.com/api/v3', model: 'doubao-seed-1-6-lite-251015', needsKey: true },
   { key: 'openai', name: 'OpenAI', endpoint: 'https://api.openai.com/v1', model: 'gpt-4o-mini', needsKey: true },
   { key: 'deepseek', name: 'DeepSeek', endpoint: 'https://api.deepseek.com/v1', model: 'deepseek-chat', needsKey: true },
   { key: 'moonshot', name: 'Kimi', endpoint: 'https://api.moonshot.cn/v1', model: 'moonshot-v1-8k', needsKey: true },
@@ -187,7 +188,7 @@ async function requestOnce({ cfg, messages, signal, onDelta, params }) {
           model: String(cfg.model || '').trim(),
           messages,
           temperature: params.temperature,
-          max_tokens: 600,
+          max_tokens: params.maxTokens || 600,
           stream: true,
         }),
       })
@@ -266,7 +267,7 @@ async function requestOnce({ cfg, messages, signal, onDelta, params }) {
 }
 
 // 带一次自动重试：仅对超时、网络失败、429 与 5xx 重试；已生成部分内容或外部取消不重试
-async function openaiChat({ cfg, messages, signal, onDelta }) {
+export async function openaiChat({ cfg, messages, signal, onDelta }) {
   const params = aiParams(cfg)
   let lastErr
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -432,4 +433,36 @@ export async function askExplain({ sentence, context, config, signal, onDelta, f
   const usage = normalizeUsage(r.usage, r.text, messages.map((m) => m.content).join('\n'))
   try { store.saveMnemonic(key, { t: r.text, u: usage, p: cfg.model || 'openai' }) } catch { /* ignore */ }
   return { text: r.text, usage, cached: false, key, local: false }
+}
+
+/**
+ * 口语对话：把已构造好的 messages 交给 OpenAI 兼容服务流式生成。
+ * 与助记/讲解共用同一套重试、SSE 解析与用量估算，仅透传 messages。
+ * @returns {Promise<{ text: string, usage: null | object }>}
+ */
+export async function askConversation({ messages, config, signal, onDelta }) {
+  const cfg = { ...AI_DEFAULT, ...(config || {}) }
+  if (cfg.provider !== 'openai') throw new Error('AI 对话需要先在设置中配置 AI 服务')
+  const status = getAIStatus(cfg)
+  if (!status.ok) throw new Error(status.error)
+  if (!Array.isArray(messages) || !messages.length) throw new Error('对话内容为空')
+  // 对话不需要很长的输出：限制 max_tokens 以控制费用，通过 params 覆盖默认值
+  const params = { ...aiParams(cfg), maxTokens: 500 }
+  let lastErr
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const r = await requestOnce({ cfg, messages, signal, onDelta, params })
+      const usage = normalizeUsage(r.usage, r.text, messages.map((m) => m.content).join('\n'))
+      return { text: r.text, usage }
+    } catch (e) {
+      lastErr = e
+      if (signal?.aborted || e?.name === 'AbortError') throw abortError()
+      if (e?.partial) throw e
+      const status = e?.status
+      const retryable = e?.code === 'TIMEOUT' || e?.code === 'NETWORK' || status === 429 || [500, 502, 503, 504].includes(status)
+      if (!retryable || attempt === 1) throw e
+      await sleep(600, signal)
+    }
+  }
+  throw lastErr
 }

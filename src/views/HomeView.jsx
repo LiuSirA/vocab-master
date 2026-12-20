@@ -1,5 +1,5 @@
 import React, { useMemo, useState, useEffect } from 'react'
-import { ChevronRight, Flame, Target, Clock, BookOpen, BookOpenCheck, Sparkles, CalendarDays, Trophy, Library, BookMarked, Layers3, Mic } from 'lucide-react'
+import { ChevronRight, Flame, Target, Clock, BookOpen, BookOpenCheck, Sparkles, CalendarDays, Trophy, Library, BookMarked, Layers3, Mic, MessagesSquare } from 'lucide-react'
 import { useStore, store, todayStr } from '../lib/store.js'
 import { EXAMS, GROUPS, STAGE_OVERVIEW, useExamData } from '../lib/data.js'
 import { isNew, isDue, mastery, isWeak } from '../lib/fsrs.js'
@@ -215,6 +215,11 @@ export default function HomeView({ onNavigate }) {
         <button className="quick-card" onClick={() => onNavigate('study', 'speak')}>
           <div className="quick-icon violet"><Mic size={20} /></div>
           <div><strong>口语跟读</strong><span>录音跟读 · 本地分析</span></div>
+          <ChevronRight size={16} />
+        </button>
+        <button className="quick-card" onClick={() => onNavigate('conversation')}>
+          <div className="quick-icon violet"><MessagesSquare size={20} /></div>
+          <div><strong>口语对话</strong><span>场景对话 · 本地/AI 陪练</span></div>
           <ChevronRight size={16} />
         </button>
         <button className="quick-card" onClick={() => onNavigate('wordbook')}>

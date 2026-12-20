@@ -28,6 +28,7 @@ CASES = [
     ('feed_tools', 'test_feed_tools.py'),      # NAS 抓取脚本：RSS/Atom/OPML 生成同步 JSON、去重合并
     ('vocab_hub', 'test_vocab_hub.py'),        # NAS 本地服务：HTTP API 鉴权/状态/刷新/并发锁/局域网账户接口 + 可选 MCP 适配器
     ('lan_auth', 'test_lan_auth.py'),          # 局域网账户：首次初始化管理员、登录/注册开关、管理员管理成员、跨设备状态同步
+    ('conversation', 'test_conversation.py'),  # 口语对话：场景脚本/本地脚本对话、AI 流式+纠错点评、Hub 静态托管与 ASR 代理
     ('round5', 'test_round5.py'),            # 口语并入学习页
     ('review_fixes', 'test_review_fixes.py'),  # 备份脱敏/恢复回滚/麦克风竞态
     ('e2e_findings', 'test_e2e_findings.py'),  # 审查发现 P2-1/P3-1/P3-2/P3-3 复现与修复回归
