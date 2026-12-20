@@ -76,8 +76,8 @@ tests/               单元测试（tests/unit）与 E2E（tests/test_*.py）
 
 ## 许可
 
-- 本项目**代码**（`src/`、`tools/`、`tests/` 等）采用 [MIT License](./LICENSE)，© 2026 liusir。
-- **词库与阅读内容**（`public/data/`、`src/data/` 中的词表、例句、名著文本等）来自各自公开来源，不适用 MIT，遵循来源自身的许可与署名要求，详见应用内「设置 → 词库来源与许可」与「关于词海」。
+- 本项目**代码**（`src/`、`tools/`、`tests/` 等）采用 [GNU Affero General Public License v3.0](./LICENSE)（AGPL-3.0），© 2026 liusir。你可以自由使用、修改和分发，但分发衍生作品时须以同一许可开源；**如果你修改本项目并通过网络向他人提供服务，须按 AGPL 第 13 条向用户提供对应源码**。源码仓库：https://github.com/LiuSirA/vocab-master
+- **词库与阅读内容**（`public/data/`、`src/data/` 中的词表、例句、名著文本等）来自各自公开来源，不适用 AGPL，遵循来源自身的许可与署名要求，详见应用内「设置 → 词库来源与许可」与「关于词海」。
 - 抓取的新闻、商业媒体 RSS 仅用于个人学习，不随本项目再分发。
 
 ## 作者
