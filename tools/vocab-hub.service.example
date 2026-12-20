@@ -1,4 +1,7 @@
 # 词海 NAS 本地服务（vocab_hub.py）systemd 示例
+# 说明：同时提供「英语新闻/科技科普同步 API」与「局域网账户/学习数据接口」。
+#   局域网设备要登录账户，ExecStart 需用 --host 0.0.0.0（或 NAS 的局域网 IP）；
+#   账户与学习数据默认在 ~/.vocab_hub，可用 --data-dir 指定到 NAS 可写目录（权限 700/600）。
 # 用法：
 #   sudo cp vocab-hub.service.example /etc/systemd/system/vocab-hub.service
 #   # 按实际路径/用户修改 ExecStart 与 User/ReadWritePaths
@@ -15,7 +18,7 @@ Wants=network-online.target
 Type=simple
 # EnvironmentFile=-/etc/vocab-hub.env
 WorkingDirectory=/volume1/vocab-tools
-ExecStart=/usr/bin/python3 /volume1/vocab-tools/vocab_hub.py --dir /volume1/web/vocab --config /volume1/vocab-tools/feeds.planb.json --host 127.0.0.1 --port 8787
+ExecStart=/usr/bin/python3 /volume1/vocab-tools/vocab_hub.py --dir /volume1/web/vocab --config /volume1/vocab-tools/feeds.planb.json --host 0.0.0.0 --port 8787 --data-dir /volume1/vocab-data
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=5
@@ -24,7 +27,7 @@ StandardError=journal
 # 基础加固（按 NAS 实际路径/用户调整；注释掉不适用项）
 NoNewPrivileges=yes
 PrivateTmp=yes
-ReadWritePaths=/volume1/web/vocab /volume1/vocab-tools
+ReadWritePaths=/volume1/web/vocab /volume1/vocab-tools /volume1/vocab-data
 # User=your-nas-user
 
 [Install]

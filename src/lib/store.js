@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react'
 import { mastery, isWeak } from './fsrs.js'
 import { dedupKey, MAX_IMPORTED } from './feed.js'
 import { calcMetrics, estimateMinutes } from './reading.js'
+import * as remote from './remote.js'
 
 const LEGACY_KEY = 'cihai_vocab_state_v1'
 const ACCOUNTS_KEY = 'cihai_vocab_accounts_v1'
@@ -310,6 +311,8 @@ if (!accounts.users.some((u) => u.id === activeId)) {
   accounts.activeId = activeId
 }
 let state = loadUserState(activeId)
+let remoteUser = null // 局域网账户模式下的当前登录用户（null = 本机账户模式）
+let localActiveId = activeId
 let quotaWarned = false
 
 function saveStateFor(id, next) {
@@ -329,7 +332,10 @@ function saveStateFor(id, next) {
 }
 
 function save(stateObj) {
-  return saveStateFor(activeId, stateObj)
+  const ok = saveStateFor(activeId, stateObj)
+  // 局域网账户模式下，学习状态在写入本机缓存的同时同步到 NAS
+  if (remoteUser) remote.queueStateSave(stateObj)
+  return ok
 }
 
 // 全局单例状态（用订阅模式驱动 React 更新）
@@ -357,6 +363,7 @@ export function useStore() {
 }
 
 function currentUser() {
+  if (remoteUser) return remoteUser
   return accounts.users.find((u) => u.id === activeId) || accounts.users[0]
 }
 
@@ -407,6 +414,11 @@ function summarize(st, examKeySet) {
   }
 }
 
+// 供局域网管理员面板汇总其他成员状态
+export function summarizeState(raw) {
+  return summarize(mergeState(raw))
+}
+
 // 备份文件校验
 export function classifyBackup(data) {
   if (!data || typeof data !== 'object') return null
@@ -427,13 +439,63 @@ export const store = {
   get: () => state,
   set: setState,
 
-  /* ---------- 账户相关 ---------- */
-  getUsers: () => accounts.users.map((u) => ({ ...u })),
+  /* ---------- 局域网账户模式 ---------- */
+  isRemote: () => !!remoteUser,
+  getRemoteUser: () => (remoteUser ? { ...remoteUser } : null),
+  enterRemoteUser(user, stateObj) {
+    const rid = 'srv:' + user.id
+    let nextState
+    if (stateObj && typeof stateObj === 'object') {
+      nextState = mergeState(stateObj)
+      // 同浏览器缓存的 AI Key 不上传 NAS，重新登录时保留在本机
+      const cached = loadUserState(rid)
+      const apiKey = cached?.settings?.ai?.apiKey
+      if (apiKey) nextState = { ...nextState, settings: { ...nextState.settings, ai: { ...nextState.settings.ai, apiKey } } }
+    } else {
+      nextState = defaultState()
+    }
+    if (!remoteUser) localActiveId = activeId
+    remoteUser = {
+      id: rid,
+      serverId: user.id,
+      username: user.username,
+      name: user.name,
+      emoji: user.emoji || (user.role === 'admin' ? '👑' : '🙂'),
+      role: user.role === 'admin' ? 'admin' : 'member',
+      pin: '',
+    }
+    activeId = rid
+    state = nextState
+    saveStateFor(activeId, state)
+    notify()
+  },
+  updateRemoteUser(user) {
+    if (!remoteUser || !user) return
+    remoteUser = {
+      ...remoteUser,
+      username: user.username || remoteUser.username,
+      name: user.name || remoteUser.name,
+      emoji: user.emoji || remoteUser.emoji,
+      role: user.role === 'admin' ? 'admin' : 'member',
+    }
+    notify()
+  },
+  exitRemoteMode() {
+    if (!remoteUser) return
+    remoteUser = null
+    activeId = accounts.users.some((u) => u.id === localActiveId) ? localActiveId : accounts.users[0].id
+    state = loadUserState(activeId)
+    notify()
+  },
+
+  /* ---------- 账户相关（本机模式） ---------- */
+  getUsers: () => (remoteUser ? [{ ...remoteUser }] : accounts.users.map((u) => ({ ...u }))),
   getActiveId: () => activeId,
   getActiveUser: () => ({ ...currentUser() }),
   isAdmin,
 
   switchUser(id, pin) {
+    if (remoteUser) return { ok: false, error: '局域网账户模式下请先退出登录再切换账户' }
     const u = accounts.users.find((x) => x.id === id)
     if (!u) return { ok: false, error: '账户不存在' }
     if (u.pin && u.pin !== String(pin ?? '')) return { ok: false, error: 'PIN 码不正确' }
@@ -447,6 +509,7 @@ export const store = {
   },
 
   addUser({ name, role = 'member', emoji = '🙂', pin = '' }) {
+    if (remoteUser) return { ok: false, error: '局域网账户模式下请使用账户管理' }
     if (!isAdmin()) return { ok: false, error: '仅管理员可添加账户' }
     const nm = String(name || '').trim()
     if (!nm) return { ok: false, error: '请输入账户名称' }
@@ -467,6 +530,7 @@ export const store = {
   },
 
   updateUser(id, patch) {
+    if (remoteUser) return { ok: false, error: '局域网账户模式下请使用账户管理' }
     const u = accounts.users.find((x) => x.id === id)
     if (!u) return { ok: false, error: '账户不存在' }
     if (id !== activeId && !isAdmin()) return { ok: false, error: '仅管理员可修改其他账户' }
@@ -493,6 +557,7 @@ export const store = {
   },
 
   removeUser(id) {
+    if (remoteUser) return { ok: false, error: '局域网账户模式下请使用账户管理' }
     if (!isAdmin()) return { ok: false, error: '仅管理员可删除账户' }
     const u = accounts.users.find((x) => x.id === id)
     if (!u) return { ok: false, error: '账户不存在' }
@@ -509,6 +574,7 @@ export const store = {
 
   // 清空某账户的学习数据（保留账户本身与设置外的学习记录）
   resetUserData(id) {
+    if (remoteUser) return { ok: false, error: '局域网账户模式下请使用账户管理' }
     if (id !== activeId && !isAdmin()) return { ok: false, error: '仅管理员可操作' }
     if (!accounts.users.some((x) => x.id === id)) return { ok: false, error: '账户不存在' }
     if (id === activeId) {
@@ -568,6 +634,7 @@ export const store = {
 
   // 恢复单账户备份：mode='overwrite' 覆盖当前账户；mode='new' 新建独立账户
   restoreUserBackup(data, mode = 'overwrite') {
+    if (remoteUser && mode === 'new') return { ok: false, error: '局域网账户模式下不支持恢复为新账户' }
     const info = classifyBackup(data)
     if (!info || info.kind !== 'user') return { ok: false, error: '不是有效的账户备份文件' }
     const nextState = mergeState(info.state)
@@ -594,6 +661,7 @@ export const store = {
 
   // 恢复全量备份：覆盖本机全部账户与数据
   restoreFullBackup(data) {
+    if (remoteUser) return { ok: false, error: '局域网账户模式下不支持恢复全量账户备份' }
     const info = classifyBackup(data)
     if (!info || info.kind !== 'full') return { ok: false, error: '不是有效的全量备份文件' }
     const acc = normalizeAccounts({ ...data.accounts, activeId: data.accounts?.activeId })

@@ -158,7 +158,8 @@ env['VOCAB_HUB_TOKEN'] = TOKEN
 env.pop('VOCAB_HUB_TOKEN_FILE', None)
 proc = subprocess.Popen(
     [sys.executable, str(HUB), '--dir', str(web), '--config', str(cfg_path),
-     '--fetch-script', str(FETCH), '--host', '127.0.0.1', '--port', str(port), '--job-timeout', '30'],
+     '--fetch-script', str(FETCH), '--host', '127.0.0.1', '--port', str(port), '--job-timeout', '30',
+     '--data-dir', str(td / 'hub-data')],
     env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
 )
 
@@ -176,10 +177,12 @@ def req(method, path, token=TOKEN, body=None, raw=None, timeout=20):
         r.add_header('Content-Type', 'application/json')
     try:
         with urllib.request.urlopen(r, timeout=timeout) as resp:
-            return resp.status, dict(resp.headers), json.loads(resp.read().decode('utf-8'))
+            text = resp.read().decode('utf-8')
+            return resp.status, dict(resp.headers), (json.loads(text) if text else {})
     except urllib.error.HTTPError as e:
         try:
-            payload = json.loads(e.read().decode('utf-8'))
+            text = e.read().decode('utf-8')
+            payload = json.loads(text) if text else {}
         except Exception:
             payload = {}
         return e.code, dict(e.headers), payload
@@ -376,6 +379,139 @@ try:
     check('latest 反映降级标记与 failedFeeds',
           s == 200 and j.get('degraded') is True and len(j.get('failedFeeds', [])) == 1 and j.get('newCount') == 0,
           {k: j.get(k) for k in ('degraded', 'newCount', 'failedFeeds')})
+
+    # ---------- 局域网账户：初始化 / 登录 / 注册开关 / 管理员管理 / 状态隔离 ----------
+    data_dir = td / 'hub-data'
+
+    def areq(method, path, body=None, token=None, raw=None):
+        return req(method, path, token=token, body=body, raw=raw)
+
+    s, h, j = areq('GET', '/api/auth/status')
+    check('局域网账户初始状态：needsSetup=true、注册默认关闭',
+          s == 200 and j.get('needsSetup') is True and j.get('registrationOpen') is False and j.get('userCount') == 0, j)
+    check('未登录访问 /api/auth/me 与 /api/state 返回 401',
+          areq('GET', '/api/auth/me')[0] == 401 and areq('GET', '/api/state')[0] == 401
+          and areq('PUT', '/api/state', {'state': {}})[0] == 401, None)
+    check('OPTIONS 预检无需令牌，返回 204 与 CORS 头',
+          (lambda r: r[0] == 204 and r[1].get('Access-Control-Allow-Origin') == '*'
+           and 'Authorization' in (r[1].get('Access-Control-Allow-Headers') or ''))(
+              areq('OPTIONS', '/api/auth/login')), None)
+
+    s, h, j = areq('POST', '/api/auth/setup', {'username': 'parent', 'name': '家长', 'password': '123'})
+    check('初始化：过短密码被拒绝', s == 400 and j.get('error') == 'invalid_password', (s, j))
+    s, h, j = areq('POST', '/api/auth/setup', {'username': 'parent', 'name': '家长', 'password': 'secret123'})
+    admin_tok = j.get('token')
+    check('初始化创建管理员（无默认密码）并签发会话令牌',
+          s == 200 and j.get('ok') and admin_tok and j['user']['role'] == 'admin'
+          and j['user']['username'] == 'parent' and j.get('user', {}).get('password') is None, j)
+    users_file = data_dir / 'users.json'
+    raw_users = users_file.read_text(encoding='utf-8') if users_file.exists() else ''
+    check('users.json 不保存明文密码，权限 600',
+          users_file.exists() and 'secret123' not in raw_users and stat.S_IMODE(os.stat(users_file).st_mode) == 0o600
+          and '"hash"' in raw_users and 'pbkdf2' in raw_users, raw_users[:80])
+    s, h, j = areq('POST', '/api/auth/setup', {'username': 'other', 'name': '别人', 'password': 'secret123'})
+    check('重复初始化返回 409 already_initialized', s == 409 and j.get('error') == 'already_initialized', (s, j))
+    s, h, j = areq('GET', '/api/auth/status')
+    check('初始化后 needsSetup=false、userCount=1、注册仍默认关闭',
+          s == 200 and j.get('needsSetup') is False and j.get('userCount') == 1 and j.get('registrationOpen') is False, j)
+
+    s, h, j = areq('POST', '/api/auth/register', {'username': 'kid', 'name': '小明', 'password': 'secret123'})
+    check('注册关闭时 register 返回 403 registration_closed', s == 403 and j.get('error') == 'registration_closed', (s, j))
+    s, h, j = areq('GET', '/api/admin/users')
+    check('管理员接口未登录返回 401', s == 401, s)
+    s, h, j = areq('GET', '/api/admin/users', token=admin_tok)
+    check('管理员列出账户（1 个）', s == 200 and len(j.get('users', [])) == 1 and j['users'][0]['username'] == 'parent', j)
+    s, h, j = areq('POST', '/api/auth/register', {'username': 'kid', 'name': '小明', 'password': 'secret123'})
+    check('关闭注册时仍不能自助注册', s == 403, s)
+
+    s, h, j = areq('PATCH', '/api/admin/settings', {'registrationOpen': True}, token=admin_tok)
+    check('管理员开放注册', s == 200 and j.get('registrationOpen') is True, j)
+    s, h, j = areq('GET', '/api/auth/status')
+    check('公开 status 反映注册已开放', j.get('registrationOpen') is True, j)
+    s, h, j = areq('POST', '/api/auth/register', {'username': 'kid', 'name': '小明', 'password': 'secret123'})
+    kid_tok = j.get('token')
+    kid_id = j.get('user', {}).get('id')
+    check('开放后可自助注册学习成员并自动登录', s == 200 and kid_tok and j['user']['role'] == 'member' and kid_id, j)
+    s, h, j = areq('POST', '/api/auth/register', {'username': 'KID', 'name': '小明二号', 'password': 'secret123'})
+    check('用户名大小写不敏感查重', s == 400 and j.get('error') == 'username_taken', (s, j))
+
+    s, h, j = areq('GET', '/api/auth/me', token=kid_tok)
+    check('成员会话 /api/auth/me 返回本人信息', s == 200 and j.get('user', {}).get('username') == 'kid', j)
+    s, h, j = areq('GET', '/api/admin/users', token=kid_tok)
+    check('成员访问管理员接口返回 403', s == 403 and j.get('error') == 'forbidden', s)
+    s, h, j = areq('PATCH', '/api/admin/settings', {'registrationOpen': False}, token=kid_tok)
+    check('成员不能修改注册开关（403）', s == 403, s)
+
+    s, h, j = areq('POST', '/api/auth/login', {'username': 'kid', 'password': 'wrong-password'})
+    check('错误密码登录返回 401 且不泄露细节', s == 401 and j.get('error') == 'invalid_credentials', (s, j))
+    s, h, j = areq('POST', '/api/auth/login', {'username': 'KID', 'password': 'secret123'})
+    check('正确密码可登录（用户名大小写不敏感）', s == 200 and j.get('token') and j['user']['id'] == kid_id, s)
+
+    # 学习状态：每账户独立保存；>4KB 也允许；管理员可查看/清空；跨用户隔离
+    big_state = {'progress': {'cet4': {'abandon': {'reps': 2, 'stability': 10}}}, 'daily': {'2026-12-20': {'total': 5}}, 'pad': 'x' * 6000}
+    s, h, j = areq('PUT', '/api/state', {'state': big_state}, token=kid_tok)
+    check('成员可写入大于 4KB 的学习状态（/api/state 独立上限）', s == 200 and j.get('updatedAt'), (s, j if s != 200 else 'ok'))
+    s, h, j = areq('GET', '/api/state', token=kid_tok)
+    check('成员读取自己的学习状态一致', s == 200 and j.get('state') == big_state, (s, len(str(j.get('state')))))
+    s, h, j = areq('GET', '/api/state', token=admin_tok)
+    check('管理员自己的学习状态相互隔离（尚未写入为 null）', s == 200 and j.get('state') is None, j.get('state'))
+    check('成员读取他人状态/管理员状态接口返回 403',
+          areq('GET', f'/api/admin/users/{kid_id}/state', token=kid_tok)[0] == 403, None)
+    s, h, j = areq('GET', f'/api/admin/users/{kid_id}/state', token=admin_tok)
+    check('管理员可查看成员学习状态', s == 200 and j.get('state') == big_state, (s, type(j.get('state')).__name__))
+    state_file = data_dir / 'states' / f'{kid_id}.json'
+    check('状态文件落盘权限 600、目录 700',
+          state_file.exists() and stat.S_IMODE(os.stat(state_file).st_mode) == 0o600
+          and stat.S_IMODE(os.stat(data_dir / 'states').st_mode) == 0o700, oct(stat.S_IMODE(os.stat(state_file).st_mode)))
+    s, h, j = areq('POST', f'/api/admin/users/{kid_id}/reset', {}, token=admin_tok)
+    check('管理员清空成员学习记录', s == 200 and areq('GET', '/api/state', token=kid_tok)[2].get('state') is None, s)
+
+    # 管理员改资料 / 改密 / 角色与删除约束
+    s, h, j = areq('PATCH', f'/api/admin/users/{kid_id}', {'username': 'kid2', 'name': '小明2', 'role': 'member', 'password': 'newpass123'}, token=admin_tok)
+    check('管理员修改成员用户名/昵称并重置密码', s == 200 and j['user']['username'] == 'kid2' and j['user']['name'] == '小明2', j)
+    check('重置密码后旧会话失效、旧密码不可登录、新密码可登录',
+          areq('GET', '/api/auth/me', token=kid_tok)[0] == 401
+          and areq('POST', '/api/auth/login', {'username': 'kid2', 'password': 'secret123'})[0] == 401
+          and areq('POST', '/api/auth/login', {'username': 'kid2', 'password': 'newpass123'})[0] == 200, None)
+    s, h, j = areq('PATCH', f'/api/admin/users/{kid_id}', {'role': 'admin'}, token=admin_tok)
+    check('管理员可把成员提升为管理员', s == 200 and j['user']['role'] == 'admin', j.get('user'))
+    s, h, j = areq('PATCH', f'/api/admin/users/{kid_id}', {'role': 'member'}, token=admin_tok)
+    check('管理员可将其他管理员降为成员（仍保留至少一名管理员）', s == 200 and j['user']['role'] == 'member', j.get('user'))
+    admin_id = areq('GET', '/api/auth/me', token=admin_tok)[2]['user']['id']
+    s, h, j = areq('PATCH', f'/api/admin/users/{admin_id}', {'role': 'member'}, token=admin_tok)
+    check('最后一个管理员不能被降级', s == 400 and j.get('error') == 'last_admin', (s, j))
+    s, h, j = areq('DELETE', f'/api/admin/users/{admin_id}', token=admin_tok)
+    check('管理员不能删除当前登录账户', s == 400 and j.get('error') == 'cannot_delete_self', (s, j))
+    s, h, j = areq('DELETE', f'/api/admin/users/{kid_id}', token=admin_tok)
+    check('管理员删除成员后其会话失效且状态文件一并删除',
+          s == 200 and areq('GET', '/api/auth/me', token=kid_tok)[0] == 401
+          and not state_file.exists(), s)
+
+    # 修改密码（本人）
+    s, h, j = areq('POST', '/api/auth/password', {'current': 'wrong', 'newPassword': 'adminpass1'}, token=admin_tok)
+    check('本人修改密码：当前密码错误被拒绝', s == 400, s)
+    s, h, j = areq('POST', '/api/auth/password', {'current': 'secret123', 'newPassword': 'adminpass1'}, token=admin_tok)
+    check('本人修改密码成功', s == 200, s)
+    check('修改密码后旧密码不可登录、新密码可登录',
+          areq('POST', '/api/auth/login', {'username': 'parent', 'password': 'secret123'})[0] == 401
+          and areq('POST', '/api/auth/login', {'username': 'parent', 'password': 'adminpass1'})[0] == 200, None)
+    s, h, j = areq('PATCH', '/api/auth/profile', {'name': '家长2', 'emoji': '🌟'}, token=admin_tok)
+    check('本人可修改昵称与头像', s == 200 and j['user']['name'] == '家长2' and j['user']['emoji'] == '🌟', j)
+    check('HTTP 响应包含 CORS 头（供 NAS 页面跨端口调用）',
+          (areq('GET', '/api/auth/status')[1].get('Access-Control-Allow-Origin') == '*'), None)
+
+    # 登录失败限速（放在账户测试最后，避免影响上面的正常登录）
+    st_codes = []
+    for i in range(12):
+        code, hh, jj = areq('POST', '/api/auth/login', {'username': 'parent', 'password': f'bad-{i}'})
+        st_codes.append(code)
+        if code == 429:
+            break
+    s_lk, h_lk, j_lk = areq('POST', '/api/auth/login', {'username': 'parent', 'password': 'adminpass1'})
+    check('连续登录失败超过阈值返回 429 与 Retry-After（锁定期间正确密码也拒绝）',
+          st_codes.count(401) == 8 and st_codes[-1] == 429 and s_lk == 429
+          and int(h_lk.get('Retry-After') or 0) > 0 and j_lk.get('error') == 'too_many_attempts',
+          (st_codes, s_lk, h_lk.get('Retry-After')))
 
     # ---------- 令牌热轮换（令牌文件 + SIGHUP） ----------
     rot_dir = td / 'rotate'

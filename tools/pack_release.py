@@ -27,6 +27,7 @@ PLAIN_FILES = [
     ('部署说明.md', '部署说明.md'),
     ('fetch_feeds.py', 'tools/fetch_feeds.py'),
     ('vocab_hub.py', 'tools/vocab_hub.py'),
+    ('vocab_auth.py', 'tools/vocab_auth.py'),
     ('vocab_mcp.py', 'tools/vocab_mcp.py'),
     ('vocab-hub.service.example', 'tools/vocab-hub.service.example'),
     ('nas-hub.example.json', 'tools/nas-hub.example.json'),

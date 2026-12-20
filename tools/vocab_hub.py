@@ -32,6 +32,7 @@ import datetime
 import hmac
 import json
 import os
+import re
 import secrets
 import signal
 import subprocess
@@ -41,10 +42,17 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+_THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
+from vocab_auth import AccountStore, AuthError
+
 SERVICE = 'vocab-hub'
 VERSION = '1.1'
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAX_BODY = 4096
+AUTH_MAX_BODY = 8192
+STATE_MAX_BODY = 8 * 1024 * 1024
 DEFAULT_REFRESH_TIMEOUT = 12
 SECTIONS = ('news', 'science')
 AUTH_MAX_FAILS = 8       # 同一客户端 IP 在窗口内允许的令牌失败次数
@@ -111,7 +119,8 @@ class Hub(object):
 
     def __init__(self, vocab_dir, config, fetch_script, report_path, token,
                  job_timeout=240, refresh_timeout=DEFAULT_REFRESH_TIMEOUT,
-                 token_source='env', token_file='', auth_max_fails=AUTH_MAX_FAILS):
+                 token_source='env', token_file='', auth_max_fails=AUTH_MAX_FAILS,
+                 data_dir='~/.vocab_hub'):
         self.vocab_dir = os.path.abspath(vocab_dir)
         self.config = os.path.abspath(config)
         self.fetch_script = os.path.abspath(fetch_script)
@@ -128,6 +137,9 @@ class Hub(object):
         self.auth_lockout = AUTH_LOCKOUT
         self._auth_lock = threading.Lock()
         self._auth_fails = {}
+        # 局域网账户（密码哈希/会话/学习状态），独立于上面的抓取访问令牌
+        self.data_dir = os.path.abspath(os.path.expanduser(data_dir))
+        self.accounts = AccountStore(self.data_dir)
 
     def reload_token(self):
         """SIGHUP/轮换：令牌来自文件时重新读取；环境变量来源不热更新。"""
@@ -227,6 +239,7 @@ class Hub(object):
             'config': os.path.basename(self.config),
             'tokenReloadable': self.token_source == 'file',
             'refreshing': self.refreshing,
+            'lanAccounts': self.accounts.status(),
             'sections': sections,
             'lastReport': {'generatedAt': rep.get('generatedAt'), 'newCount': rep.get('newCount', 0),
                            'degraded': bool(rep.get('degraded'))},
@@ -370,6 +383,9 @@ class HubHandler(BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(len(body)))
         self.send_header('Cache-Control', 'no-store')
         self.send_header('X-Content-Type-Options', 'nosniff')
+        # 允许词海页面（可能由 NAS Web Station 在不同端口提供）跨源调用；
+        # 认证用 Authorization: Bearer，不使用 Cookie，因此这里用 * 不会带来 CSRF。
+        self.send_header('Access-Control-Allow-Origin', '*')
         for k, v in (extra_headers or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -378,15 +394,21 @@ class HubHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
-    def _authorized(self):
+    def _bearer_token(self):
         header = self.headers.get('Authorization', '')
         prefix = 'Bearer '
         if not header.startswith(prefix):
+            return ''
+        return header[len(prefix):].strip()
+
+    def _authorized(self):
+        given = self._bearer_token()
+        if not given:
             return False
-        given = header[len(prefix):].strip()
         return hmac.compare_digest(given.encode('utf-8'), self.server.hub.token.encode('utf-8'))
 
     def _require_auth(self):
+        """原有 /api/v1/* 接口：使用服务访问令牌（静态 Bearer token）。"""
         hub = self.server.hub
         ip = (self.client_address[0] if self.client_address else 'unknown')
         wait = hub.auth_blocked(ip)
@@ -408,7 +430,45 @@ class HubHandler(BaseHTTPRequestHandler):
                        {'WWW-Authenticate': 'Bearer'})
         return False
 
-    def _read_json_body(self, required=False):
+    def _require_session(self):
+        """局域网账户接口：使用登录后签发的会话令牌。"""
+        tok = self._bearer_token()
+        user = self.server.hub.accounts.authenticate(tok) if tok else None
+        if not user:
+            self._send(401, {'ok': False, 'error': 'unauthorized', 'message': '请先登录'},
+                       {'WWW-Authenticate': 'Bearer'})
+            return None, None
+        return user, tok
+
+    def _require_admin(self):
+        user, tok = self._require_session()
+        if not user:
+            return None, None
+        if user.get('role') != 'admin':
+            self._send(403, {'ok': False, 'error': 'forbidden', 'message': '仅管理员可执行该操作'})
+            return None, None
+        return user, tok
+
+    def _limit_key(self, kind):
+        ip = (self.client_address[0] if self.client_address else 'unknown')
+        return kind + ':' + ip
+
+    def _limit_blocked(self, key):
+        wait = self.server.hub.auth_blocked(key)
+        if wait:
+            self._send(429, {'ok': False, 'error': 'too_many_attempts',
+                             'message': f'尝试次数过多，请 {wait} 秒后再试', 'retryAfter': wait},
+                       {'Retry-After': str(wait)})
+            return True
+        return False
+
+    def _limit_fail(self, key):
+        return self.server.hub.record_auth_fail(key)
+
+    def _limit_ok(self, key):
+        self.server.hub.record_auth_ok(key)
+
+    def _read_json_body(self, required=False, limit=MAX_BODY):
         """读取可选 JSON 请求体；返回 (data, error_response)。"""
         raw_len = self.headers.get('Content-Length', '')
         if raw_len == '':
@@ -419,7 +479,7 @@ class HubHandler(BaseHTTPRequestHandler):
             length = int(raw_len)
         except ValueError:
             return None, (400, {'ok': False, 'error': 'bad_request', 'message': 'Content-Length 无效'})
-        if length < 0 or length > MAX_BODY:
+        if length < 0 or length > limit:
             return None, (413, {'ok': False, 'error': 'too_large', 'message': '请求体过大'})
         if length == 0:
             return {}, None
@@ -432,64 +492,291 @@ class HubHandler(BaseHTTPRequestHandler):
             return None, (400, {'ok': False, 'error': 'bad_request', 'message': '请求体应为 JSON 对象'})
         return data, None
 
+    def _send_body_error(self, err):
+        return self._send(err[0], err[1])
+
+    def _auth_login(self, path, body):
+        """setup / register / login：统一限速并签发会话令牌。"""
+        accounts = self.server.hub.accounts
+        kind = path.rsplit('/', 1)[-1]
+        key = self._limit_key(kind)
+        if self._limit_blocked(key):
+            return
+        try:
+            if kind == 'setup':
+                user, tok = accounts.setup(body.get('username'), body.get('name'), body.get('password'))
+            elif kind == 'register':
+                user, tok = accounts.register(body.get('username'), body.get('name'), body.get('password'))
+            else:
+                user, tok = accounts.login(body.get('username'), body.get('password'))
+        except AuthError as e:
+            locked = self._limit_fail(key)
+            if locked:
+                return self._send(429, {'ok': False, 'error': 'too_many_attempts',
+                                        'message': f'尝试次数过多，请 {locked} 秒后再试', 'retryAfter': locked},
+                                  {'Retry-After': str(locked)})
+            raise
+        self._limit_ok(key)
+        return self._send(200, {'ok': True, 'token': tok, 'user': user})
+
     # ---------- 路由 ----------
     def do_GET(self):
+        try:
+            self._handle_get()
+        except AuthError as e:
+            self._send(e.status, {'ok': False, 'error': e.code, 'message': e.message})
+        except Exception as e:
+            log(f'GET internal error: {type(e).__name__}: {e}')
+            self._send(500, {'ok': False, 'error': 'internal', 'message': '服务内部错误'})
+
+    def _handle_get(self):
         parsed = urlparse(self.path)
         path = parsed.path.rstrip('/') or '/'
         hub = self.server.hub
+        accounts = hub.accounts
 
         if path == '/health':
             return self._send(200, {'ok': True, 'service': SERVICE, 'version': VERSION, 'time': utc_now()})
 
-        if not self._require_auth():
-            return
+        if path == '/api/auth/status':
+            st = accounts.status()
+            return self._send(200, {'ok': True, 'needsSetup': st['needsSetup'],
+                                    'registrationOpen': st['registrationOpen'],
+                                    'userCount': st['userCount'],
+                                    'service': SERVICE, 'version': VERSION})
+        if path == '/api/auth/me':
+            user, _tok = self._require_session()
+            if not user:
+                return
+            return self._send(200, {'ok': True, 'user': user})
+        if path == '/api/state':
+            user, _tok = self._require_session()
+            if not user:
+                return
+            data = accounts.state_get(user['id'])
+            return self._send(200, {'ok': True, 'state': data['state'], 'updatedAt': data['updatedAt']})
+        if path == '/api/admin/users':
+            user, _tok = self._require_admin()
+            if not user:
+                return
+            return self._send(200, {'ok': True, 'users': accounts.list_users(user['id'])})
+        m = re.match(r'^/api/admin/users/([^/]+)/state$', path)
+        if m:
+            user, _tok = self._require_admin()
+            if not user:
+                return
+            data = accounts.admin_state_get(user['id'], m.group(1))
+            return self._send(200, {'ok': True, 'state': data['state'], 'updatedAt': data['updatedAt']})
 
-        if path == '/api/v1/status':
-            return self._send(200, hub.status())
-        if path == '/api/v1/latest':
-            return self._send(200, hub.latest())
-        if path == '/api/v1/articles':
-            qs = parse_qs(parsed.query)
-            section = (qs.get('section') or ['news'])[0]
-            limit = (qs.get('limit') or ['10'])[0]
-            try:
-                return self._send(200, hub.articles(section, limit))
-            except ValueError as e:
-                return self._send(400, {'ok': False, 'error': 'bad_request', 'message': str(e)})
-        if path == '/api/v1/refresh':
-            return self._send(405, {'ok': False, 'error': 'method_not_allowed', 'message': '请使用 POST'},
-                              {'Allow': 'POST'})
+        if path.startswith('/api/v1'):
+            if not self._require_auth():
+                return
+            if path == '/api/v1/status':
+                return self._send(200, hub.status())
+            if path == '/api/v1/latest':
+                return self._send(200, hub.latest())
+            if path == '/api/v1/articles':
+                qs = parse_qs(parsed.query)
+                section = (qs.get('section') or ['news'])[0]
+                limit = (qs.get('limit') or ['10'])[0]
+                try:
+                    return self._send(200, hub.articles(section, limit))
+                except ValueError as e:
+                    return self._send(400, {'ok': False, 'error': 'bad_request', 'message': str(e)})
+            if path == '/api/v1/refresh':
+                return self._send(405, {'ok': False, 'error': 'method_not_allowed', 'message': '请使用 POST'},
+                                  {'Allow': 'POST'})
+            return self._send(404, {'ok': False, 'error': 'not_found', 'message': '接口不存在'})
+
         return self._send(404, {'ok': False, 'error': 'not_found', 'message': '接口不存在'})
 
     def do_POST(self):
+        try:
+            self._handle_post()
+        except AuthError as e:
+            self._send(e.status, {'ok': False, 'error': e.code, 'message': e.message})
+        except Exception as e:
+            log(f'POST internal error: {type(e).__name__}: {e}')
+            self._send(500, {'ok': False, 'error': 'internal', 'message': '服务内部错误'})
+
+    def _handle_post(self):
         path = urlparse(self.path).path.rstrip('/') or '/'
-        if not self._require_auth():
-            return
-        if path != '/api/v1/refresh':
-            code = 405 if path in ('/api/v1/status', '/api/v1/latest', '/api/v1/articles') else 404
-            err = 'method_not_allowed' if code == 405 else 'not_found'
-            extra = {'Allow': 'GET'} if code == 405 else None
-            return self._send(code, {'ok': False, 'error': err}, extra)
-        body, err = self._read_json_body()
-        if err:
-            return self._send(err[0], err[1])
-        code, payload = self.server.hub.refresh(body.get('timeout'))
-        return self._send(code, payload)
+        hub = self.server.hub
+        accounts = hub.accounts
+
+        if path in ('/api/auth/setup', '/api/auth/register', '/api/auth/login'):
+            body, err = self._read_json_body(required=True, limit=AUTH_MAX_BODY)
+            if err:
+                return self._send_body_error(err)
+            return self._auth_login(path, body)
+
+        if path == '/api/auth/logout':
+            user, tok = self._require_session()
+            if not user:
+                return
+            accounts.logout(tok)
+            return self._send(200, {'ok': True})
+
+        if path == '/api/auth/password':
+            user, tok = self._require_session()
+            if not user:
+                return
+            body, err = self._read_json_body(required=True, limit=AUTH_MAX_BODY)
+            if err:
+                return self._send_body_error(err)
+            accounts.change_password(user['id'], body.get('current'), body.get('newPassword'), keep_token=tok)
+            return self._send(200, {'ok': True})
+
+        if path == '/api/admin/users':
+            user, _tok = self._require_admin()
+            if not user:
+                return
+            body, err = self._read_json_body(required=True, limit=AUTH_MAX_BODY)
+            if err:
+                return self._send_body_error(err)
+            created = accounts.create_user(user['id'], body.get('username'), body.get('name'),
+                                           body.get('password'), body.get('role'), body.get('emoji'))
+            return self._send(200, {'ok': True, 'user': created})
+
+        m = re.match(r'^/api/admin/users/([^/]+)/reset$', path)
+        if m:
+            user, _tok = self._require_admin()
+            if not user:
+                return
+            accounts.admin_state_reset(user['id'], m.group(1))
+            return self._send(200, {'ok': True})
+
+        if path == '/api/admin/settings':
+            user, _tok = self._require_admin()
+            if not user:
+                return
+            body, err = self._read_json_body(required=True, limit=AUTH_MAX_BODY)
+            if err:
+                return self._send_body_error(err)
+            if not isinstance(body.get('registrationOpen'), bool):
+                raise AuthError('bad_request', 'registrationOpen 应为布尔值')
+            opened = accounts.set_registration(user['id'], body.get('registrationOpen'))
+            return self._send(200, {'ok': True, 'registrationOpen': opened})
+
+        if path.startswith('/api/v1'):
+            if not self._require_auth():
+                return
+            if path != '/api/v1/refresh':
+                if path in ('/api/v1/status', '/api/v1/latest', '/api/v1/articles'):
+                    return self._send(405, {'ok': False, 'error': 'method_not_allowed'}, {'Allow': 'GET'})
+                return self._send(404, {'ok': False, 'error': 'not_found', 'message': '接口不存在'})
+            body, err = self._read_json_body()
+            if err:
+                return self._send_body_error(err)
+            code, payload = hub.refresh(body.get('timeout'))
+            return self._send(code, payload)
+
+        if path == '/api/state':
+            return self._send(405, {'ok': False, 'error': 'method_not_allowed', 'message': '请使用 PUT'},
+                              {'Allow': 'PUT'})
+        if path in ('/api/auth/status', '/api/auth/me', '/api/admin/users'):
+            return self._send(405, {'ok': False, 'error': 'method_not_allowed'}, {'Allow': 'GET'})
+        return self._send(404, {'ok': False, 'error': 'not_found', 'message': '接口不存在'})
 
     def do_PUT(self):
-        self._method_not_allowed()
+        try:
+            self._handle_put()
+        except AuthError as e:
+            self._send(e.status, {'ok': False, 'error': e.code, 'message': e.message})
+        except Exception as e:
+            log(f'PUT internal error: {type(e).__name__}: {e}')
+            self._send(500, {'ok': False, 'error': 'internal', 'message': '服务内部错误'})
 
-    def do_DELETE(self):
-        self._method_not_allowed()
+    def _handle_put(self):
+        path = urlparse(self.path).path.rstrip('/') or '/'
+        if path == '/api/state':
+            user, _tok = self._require_session()
+            if not user:
+                return
+            body, err = self._read_json_body(required=True, limit=STATE_MAX_BODY)
+            if err:
+                return self._send_body_error(err)
+            state = body.get('state')
+            if not isinstance(state, dict):
+                raise AuthError('bad_request', 'state 应为 JSON 对象')
+            ts = self.server.hub.accounts.state_put(user['id'], state)
+            return self._send(200, {'ok': True, 'updatedAt': ts})
+        return self._send(405, {'ok': False, 'error': 'method_not_allowed'}, {'Allow': 'GET, POST'})
 
     def do_PATCH(self):
-        self._method_not_allowed()
+        try:
+            self._handle_patch()
+        except AuthError as e:
+            self._send(e.status, {'ok': False, 'error': e.code, 'message': e.message})
+        except Exception as e:
+            log(f'PATCH internal error: {type(e).__name__}: {e}')
+            self._send(500, {'ok': False, 'error': 'internal', 'message': '服务内部错误'})
+
+    def _handle_patch(self):
+        path = urlparse(self.path).path.rstrip('/') or '/'
+        accounts = self.server.hub.accounts
+        if path == '/api/auth/profile':
+            user, _tok = self._require_session()
+            if not user:
+                return
+            body, err = self._read_json_body(required=True, limit=AUTH_MAX_BODY)
+            if err:
+                return self._send_body_error(err)
+            updated = accounts.update_profile(user['id'], {'name': body.get('name', user['name']),
+                                                           'emoji': body.get('emoji', user['emoji'])})
+            return self._send(200, {'ok': True, 'user': updated})
+        if path == '/api/admin/settings':
+            user, _tok = self._require_admin()
+            if not user:
+                return
+            body, err = self._read_json_body(required=True, limit=AUTH_MAX_BODY)
+            if err:
+                return self._send_body_error(err)
+            if not isinstance(body.get('registrationOpen'), bool):
+                raise AuthError('bad_request', 'registrationOpen 应为布尔值')
+            opened = accounts.set_registration(user['id'], body.get('registrationOpen'))
+            return self._send(200, {'ok': True, 'registrationOpen': opened})
+        m = re.match(r'^/api/admin/users/([^/]+)$', path)
+        if m:
+            user, tok = self._require_admin()
+            if not user:
+                return
+            body, err = self._read_json_body(required=True, limit=AUTH_MAX_BODY)
+            if err:
+                return self._send_body_error(err)
+            updated = accounts.update_user(user['id'], m.group(1), body, actor_token=tok)
+            return self._send(200, {'ok': True, 'user': updated})
+        return self._send(405, {'ok': False, 'error': 'method_not_allowed'}, {'Allow': 'GET, POST, PUT, DELETE'})
+
+    def do_DELETE(self):
+        try:
+            self._handle_delete()
+        except AuthError as e:
+            self._send(e.status, {'ok': False, 'error': e.code, 'message': e.message})
+        except Exception as e:
+            log(f'DELETE internal error: {type(e).__name__}: {e}')
+            self._send(500, {'ok': False, 'error': 'internal', 'message': '服务内部错误'})
+
+    def _handle_delete(self):
+        path = urlparse(self.path).path.rstrip('/') or '/'
+        m = re.match(r'^/api/admin/users/([^/]+)$', path)
+        if m:
+            user, _tok = self._require_admin()
+            if not user:
+                return
+            self.server.hub.accounts.delete_user(user['id'], m.group(1))
+            return self._send(200, {'ok': True})
+        return self._send(405, {'ok': False, 'error': 'method_not_allowed'}, {'Allow': 'GET, POST, PUT, PATCH'})
 
     def do_OPTIONS(self):
-        self._method_not_allowed()
-
-    def _method_not_allowed(self):
-        self._send(405, {'ok': False, 'error': 'method_not_allowed'}, {'Allow': 'GET, POST'})
+        # CORS 预检（浏览器发送 Authorization 前先发 OPTIONS，不带凭据）
+        self.send_response(204)
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.send_header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS')
+        self.send_header('Access-Control-Allow-Headers', 'Authorization, Content-Type')
+        self.send_header('Access-Control-Max-Age', '600')
+        self.send_header('Content-Length', '0')
+        self.end_headers()
 
 
 def default_vocab_dir():
@@ -517,6 +804,8 @@ def build_arg_parser():
     ap.add_argument('--port', type=int, default=8787, help='监听端口（默认 8787）')
     ap.add_argument('--token-file', default=os.environ.get('VOCAB_HUB_TOKEN_FILE', '~/.vocab_hub_token'),
                     help='访问令牌文件（默认 ~/.vocab_hub_token；不存在时自动生成，权限 600）')
+    ap.add_argument('--data-dir', default=os.environ.get('VOCAB_HUB_DATA_DIR', '~/.vocab_hub'),
+                    help='局域网账户与学习数据目录（默认 ~/.vocab_hub；users.json 与 states/ 以 600 权限保存）')
     ap.add_argument('--job-timeout', type=int, default=240, help='单次抓取子进程超时秒数（默认 240）')
     ap.add_argument('--refresh-timeout', type=int, default=DEFAULT_REFRESH_TIMEOUT,
                     help='每个订阅源的抓取超时秒数（默认 12，请求体可覆盖 5~30）')
@@ -553,7 +842,8 @@ def main(argv=None):
     hub = Hub(vocab_dir, config, fetch_script, report_path, token,
               job_timeout=args.job_timeout, refresh_timeout=args.refresh_timeout,
               token_source=('env' if token_from_env else 'file'),
-              token_file=os.path.abspath(os.path.expanduser(args.token_file)))
+              token_file=os.path.abspath(os.path.expanduser(args.token_file)),
+              data_dir=os.path.abspath(os.path.expanduser(args.data_dir)))
     try:
         httpd = HubServer((args.host, args.port), HubHandler, hub)
     except OSError as e:
@@ -574,6 +864,7 @@ def main(argv=None):
     print(f'[hub] 词海本地服务已启动：http://{args.host}:{args.port}', flush=True)
     print(f'[hub] 词海目录：{vocab_dir}', flush=True)
     print(f'[hub] 抓取配置：{config}', flush=True)
+    print(f'[hub] 账户数据目录：{hub.data_dir}', flush=True)
     print(f'[hub] 令牌来源：{token_src}'
           + ('（可改令牌文件后发送 SIGHUP 热轮换）' if hub.token_source == 'file' else '（环境变量；轮换需重启）'),
           flush=True)

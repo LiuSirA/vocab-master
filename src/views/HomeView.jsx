@@ -235,7 +235,7 @@ export default function HomeView({ onNavigate }) {
         </button>
       </section>
 
-      <p className="footer-note">数据仅保存在本机 · 支持离线使用</p>
+      <p className="footer-note">{store.isRemote() ? '学习记录已同步到 NAS 局域网账户 · 也支持离线本机模式' : '数据仅保存在本机 · 支持离线使用'}</p>
     </div>
   )
 }

@@ -10,9 +10,11 @@ import { toSpelling } from '../lib/spelling.js'
 import { AI_PRESETS, getAIStatus, askAI } from '../lib/ai.js'
 import { downloadJSON, backupFilename, parseBackupText } from '../lib/backup.js'
 import AccountView from './AccountView.jsx'
+import LanAccountView from './LanAccountView.jsx'
 
-export default function SettingsView() {
+export default function SettingsView({ onLogout }) {
   const state = useStore()
+  const remoteMode = store.isRemote()
   const examKey = state.activeExam
   const exam = EXAMS.find((e) => e.key === examKey)
   const me = store.getActiveUser()
@@ -82,6 +84,7 @@ export default function SettingsView() {
   }
 
   function exportAll() {
+    if (remoteMode) { flash('局域网账户模式下请逐个导出当前账户备份'); return }
     downloadJSON(store.buildFullBackup(), backupFilename('词海全量备份'))
     flash('全部账户备份已导出')
   }
@@ -102,6 +105,10 @@ export default function SettingsView() {
   function applyImport(mode) {
     if (!pending) return
     const { data, info } = pending
+    if (remoteMode && (info.kind === 'full' || mode === 'new')) {
+      flash('局域网账户模式下仅支持「覆盖当前账户」恢复，并会同步到 NAS')
+      return
+    }
     const r = info.kind === 'full' ? store.restoreFullBackup(data) : store.restoreUserBackup(data, mode)
     if (!r.ok) { flash(r.error); return }
     setPending(null)
@@ -131,7 +138,9 @@ export default function SettingsView() {
   }
 
   if (page === 'accounts') {
-    return <AccountView onBack={() => setPage('main')} />
+    return remoteMode
+      ? <LanAccountView onBack={() => setPage('main')} onLogout={onLogout} />
+      : <AccountView onBack={() => setPage('main')} />
   }
 
   return (
@@ -146,10 +155,24 @@ export default function SettingsView() {
         <div className="me-avatar">{me.emoji}</div>
         <div className="me-info">
           <strong>{me.name}</strong>
-          <span>{me.role === 'admin' ? '管理员（家长）· 可管理所有账户' : '学习成员'}</span>
+          <span>
+            {remoteMode
+              ? `局域网账户 · ${me.role === 'admin' ? '管理员' : '学习成员'} · 已连接 NAS`
+              : (me.role === 'admin' ? '管理员（家长）· 可管理所有账户' : '学习成员')}
+          </span>
         </div>
-        <span className="link-btn"><Users size={15} /> 账户与家长管理 <ChevronRight size={14} /></span>
+        <span className="link-btn"><Users size={15} /> {remoteMode ? '账户管理' : '账户与家长管理'} <ChevronRight size={14} /></span>
       </button>
+
+      {remoteMode && onLogout && (
+        <button className="panel lan-logout-row" onClick={async () => {
+          if (!window.confirm(`确定退出账户「${me.name}」的登录吗？未同步的改动会先保存到 NAS。`)) return
+          try { await onLogout() } catch (e) { flash(e?.message || '退出失败') }
+        }}>
+          <span><strong>退出登录</strong><em>当前登录：{me.name}（{me.username || ''}）</em></span>
+          <span className="link-btn danger-text">退出登录</span>
+        </button>
+      )}
 
       {/* 主题 */}
       <section className="panel">
@@ -414,7 +437,7 @@ export default function SettingsView() {
         )}
 
         <p className="setting-note ai-privacy">
-          隐私说明：只有你主动点击「AI 助记」「批量助记」「词串故事」「AI 深度诊断」或阅读器里的「AI 讲解」时，才会把对应的单词、释义、例句、汇总统计或所选句子及相邻上下文发送给所选服务（本地离线引擎不联网）；学习记录、口语录音、阅读进度等其它数据不会被发送。API Key 仅保存在本机浏览器。
+          隐私说明：只有你主动点击「AI 助记」「批量助记」「词串故事」「AI 深度诊断」或阅读器里的「AI 讲解」时，才会把对应的单词、释义、例句、汇总统计或所选句子及相邻上下文发送给所选服务（本地离线引擎不联网）；学习记录、口语录音、阅读进度等其它数据不会被发送给 AI 服务{remoteMode ? '（局域网账户模式下会同步到你的 NAS）' : ''}。API Key 仅保存在本机浏览器，不会同步到 NAS。
         </p>
       </section>
 
@@ -422,8 +445,9 @@ export default function SettingsView() {
       <section className="panel">
         <div className="panel-head"><div className="panel-title"><Download size={17} /> 数据管理</div></div>
         <p className="setting-note">
-          所有数据仅保存在本机浏览器中。更换设备或清理浏览器数据前，请先导出备份。
-          支持按账户导出、全部账户导出，导入时会自动识别备份类型。
+          {remoteMode
+            ? '当前为局域网账户模式：学习记录保存在 NAS 的账户数据目录，并缓存到当前浏览器；换设备登录同一账户即可继续。可导出当前账户备份；导入备份仅支持「覆盖当前账户」，恢复后会自动同步到 NAS。'
+            : '所有数据仅保存在本机浏览器中。更换设备或清理浏览器数据前，请先导出备份。支持按账户导出、全部账户导出，导入时会自动识别备份类型。'}
         </p>
         {storage && (() => {
           const mb = (n) => (n / 1048576).toFixed(1)
@@ -443,7 +467,7 @@ export default function SettingsView() {
         })()}
         <div className="data-actions">
           <button className="data-btn" onClick={exportCurrent}><Download size={17} /> 导出当前账户</button>
-          <button className="data-btn" onClick={exportAll}><Download size={17} /> 导出全部账户</button>
+          {!remoteMode && <button className="data-btn" onClick={exportAll}><Download size={17} /> 导出全部账户</button>}
         </div>
         <label className="data-btn import-btn"><Upload size={17} /> 导入备份并恢复
           <input type="file" accept="application/json,.json" onChange={pickImport} hidden />
@@ -460,10 +484,16 @@ export default function SettingsView() {
               {pending.info.exportedAt
                 ? `导出时间：${new Date(pending.info.exportedAt).toLocaleString('zh-CN', { hour12: false })}`
                 : '旧版单账户备份'}
-              {pending.info.kind === 'full' ? ' · 恢复后将覆盖本机全部账户与数据' : ' · 请选择恢复方式'}
+              {pending.info.kind === 'full'
+                ? (remoteMode ? ' · 局域网账户模式下不支持恢复全量备份' : ' · 恢复后将覆盖本机全部账户与数据')
+                : (remoteMode ? ' · 将覆盖当前登录账户并同步到 NAS' : ' · 请选择恢复方式')}
             </div>
             <div className="import-actions">
-              {pending.info.kind === 'full' ? (
+              {remoteMode ? (
+                pending.info.kind === 'full'
+                  ? null
+                  : <button className="data-btn" onClick={() => applyImport('overwrite')}>覆盖当前账户并同步</button>
+              ) : pending.info.kind === 'full' ? (
                 <button className="data-btn danger-soft" onClick={() => applyImport('overwrite')}>覆盖恢复全部账户</button>
               ) : (
                 <>
@@ -490,7 +520,11 @@ export default function SettingsView() {
           <li><b>音标 / 释义 / 词形</b>：ECDICT（MIT）</li>
           <li><b>双语例句</b>：open-learner-dict（CC BY-SA 4.0）等公开语料</li>
         </ul>
-        <p className="setting-note">本应用仅供个人学习使用。学习记录与口语录音只保存在本机浏览器，绝不联网上传。</p>
+        <p className="setting-note">
+          {remoteMode
+            ? '本应用仅供个人学习使用。局域网账户模式下，学习记录同步到你的 NAS 账户服务（仅局域网内），不会上传互联网；AI API Key 只保存在本机浏览器。'
+            : '本应用仅供个人学习使用。学习记录与口语录音只保存在本机浏览器，绝不联网上传。'}
+        </p>
       </section>
 
       <div className="about-note"><Info size={14} /> 词海 Vocab Master · 基于间隔重复算法 · 离线可用</div>

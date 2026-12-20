@@ -1379,3 +1379,74 @@ button { cursor: pointer; border: none; background: none; color: inherit; }
   .bank-tags.word-banks { gap: 3px; }
   .bank-tags.word-banks .bank-tag { font-size: 9.5px; height: 17px; padding: 0 5px; }
 }
+
+/* ===================== 局域网账户：登录 / 账户管理 ===================== */
+.lan-login { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px 16px; background: var(--bg); }
+.lan-login-card { width: 100%; max-width: 420px; margin: 0; padding: 24px 22px; }
+.lan-brand { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
+.lan-logo { width: 44px; height: 44px; border-radius: 13px; background: linear-gradient(135deg, #6366f1, #4338ca); color: #fff; display: flex; align-items: center; justify-content: center; font-size: 21px; font-weight: 800; box-shadow: 0 4px 12px rgba(79,70,229,.3); flex-shrink: 0; }
+.lan-brand h1 { font-size: 19px; font-weight: 800; letter-spacing: -.3px; }
+.lan-brand p { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.lan-checking { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 18px 0; font-size: 13px; color: var(--muted); }
+.lan-banner { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border-radius: 11px; background: #eef2ff; color: #3730a3; font-size: 12px; line-height: 1.6; margin-bottom: 14px; }
+.lan-banner svg { flex-shrink: 0; margin-top: 2px; }
+.lan-mode-tabs { display: flex; gap: 6px; padding: 4px; border-radius: 11px; background: var(--bg); margin-bottom: 14px; }
+.lan-mode-tabs button { flex: 1; display: flex; align-items: center; justify-content: center; gap: 5px; padding: 8px 6px; border-radius: 8px; font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.lan-mode-tabs button.active { background: var(--card); color: var(--primary); box-shadow: var(--shadow); }
+.lan-form { display: flex; flex-direction: column; gap: 11px; }
+.lan-form .form-row { align-items: flex-start; flex-direction: column; gap: 5px; }
+.lan-form .form-row > label { width: auto; font-size: 12px; font-weight: 600; color: var(--muted); }
+.lan-form .text-input { width: 100%; padding: 10px 11px; font-size: 14px; }
+.lan-submit { width: 100%; background: var(--primary); color: #fff; font-weight: 700; font-size: 14px; padding: 11px; border-radius: 11px; margin-top: 3px; box-shadow: 0 4px 12px rgba(79,70,229,.25); }
+.lan-submit:disabled { opacity: .65; }
+.lan-submit svg { color: inherit; }
+.lan-err { text-align: center; margin-top: 9px; font-size: 12px; }
+.lan-register-state { margin-top: 12px; font-size: 11.5px; color: var(--muted); text-align: center; line-height: 1.6; }
+.lan-advanced { margin-top: 14px; border-top: 1px dashed var(--line); padding-top: 10px; font-size: 11.5px; color: var(--muted); }
+.lan-advanced summary { display: flex; align-items: center; gap: 5px; cursor: pointer; list-style: none; }
+.lan-advanced summary::-webkit-details-marker { display: none; }
+.lan-base-row { display: flex; gap: 6px; margin-top: 8px; }
+.lan-base-row .text-input { flex: 1; padding: 8px 10px; font-size: 12.5px; }
+.lan-foot { margin-top: 16px; text-align: center; }
+.lan-local-link { font-size: 12px; color: var(--muted); text-decoration: underline; padding: 4px; }
+.lan-local-link:hover { color: var(--primary); }
+.lan-offline { text-align: center; padding: 8px 0 4px; }
+.lan-offline-icon { width: 52px; height: 52px; border-radius: 50%; background: #fef2f2; color: #dc2626; display: flex; align-items: center; justify-content: center; margin: 0 auto 10px; }
+.lan-offline h2 { font-size: 16px; margin-bottom: 5px; }
+.lan-hint { font-size: 12px; color: var(--muted); line-height: 1.6; margin-bottom: 10px; }
+
+.lan-sub { display: block; font-size: 11px; color: var(--muted); margin-top: 2px; }
+.lan-me-actions { display: flex; flex-direction: column; gap: 5px; }
+.lan-sync-line { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--muted); margin: -8px 2px 12px; }
+.lan-panel-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.lan-switch { width: 44px; height: 25px; border-radius: 999px; background: #cbd5e1; padding: 2px; transition: background .2s; flex-shrink: 0; }
+.lan-switch span { display: block; width: 21px; height: 21px; border-radius: 50%; background: #fff; transition: transform .2s; box-shadow: 0 1px 3px rgba(0,0,0,.2); }
+.lan-switch.on { background: var(--primary); }
+.lan-switch.on span { transform: translateX(19px); }
+.lan-switch:disabled { opacity: .6; }
+.lan-logout-row { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px; text-align: left; color: var(--text); margin-bottom: 16px; padding: 14px 16px; }
+.lan-logout-row > span:first-child { display: flex; flex-direction: column; gap: 2px; }
+.lan-logout-row strong { font-size: 14px; }
+.lan-logout-row em { font-style: normal; font-size: 11px; color: var(--muted); }
+.toast-err { background: #b91c1c; }
+.lan-account-view .uc-name span { line-height: 1.45; }
+.lan-account-view .user-card { padding-bottom: 12px; }
+.lan-account-view .uc-detail .uc-stats { margin-top: 0; }
+.lan-account-view code { font-size: 11px; background: var(--bg); padding: 1px 4px; border-radius: 4px; }
+:root[data-theme="dark"] .lan-banner { background: rgba(99,102,241,.18); color: #c7d2fe; }
+:root[data-theme="dark"] .lan-offline-icon { background: rgba(239,68,68,.18); color: #fca5a5; }
+:root[data-theme="dark"] .lan-switch { background: #334155; }
+:root[data-theme="dark"] .lan-mode-tabs { background: #0e1729; }
+:root[data-theme="dark"] .toast-err { background: #991b1b; }
+@media (max-width: 520px) {
+  .lan-login { padding: 14px 12px; align-items: flex-start; padding-top: 8vh; }
+  .lan-login-card { padding: 20px 17px; }
+  .lan-me-actions { flex-direction: row; flex-wrap: wrap; justify-content: flex-end; }
+  .me-card { flex-wrap: wrap; }
+  .lan-me-actions { width: 100%; justify-content: flex-start; }
+  .lan-panel-actions { justify-content: flex-end; }
+  .uc-stats { grid-template-columns: repeat(3, 1fr); }
+}
+
+.lan-account-view .panel-head { flex-wrap: wrap; gap: 8px; }
+.lan-account-view .panel-head .panel-title { min-width: 0; }
