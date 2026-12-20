@@ -74,6 +74,12 @@ tests/               单元测试（tests/unit）与 E2E（tests/test_*.py）
 
 词库与阅读内容整理自公开来源（四六级大纲、中小学课标与教材、雅思托福词表、ECDICT、open-learner-dict、Project Gutenberg 等），详见应用内「设置 → 词库来源与许可」与「关于词海」。译文与 AI 讲解仅供参考学习，评测与难度为估算，非出版译本。
 
+## 许可
+
+- 本项目**代码**（`src/`、`tools/`、`tests/` 等）采用 [MIT License](./LICENSE)，© 2026 liusir。
+- **词库与阅读内容**（`public/data/`、`src/data/` 中的词表、例句、名著文本等）来自各自公开来源，不适用 MIT，遵循来源自身的许可与署名要求，详见应用内「设置 → 词库来源与许可」与「关于词海」。
+- 抓取的新闻、商业媒体 RSS 仅用于个人学习，不随本项目再分发。
+
 ## 作者
 
 **liusir** · © 2026 词海 Vocab Master
