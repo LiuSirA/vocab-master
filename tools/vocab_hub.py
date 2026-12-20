@@ -1,0 +1,476 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""词海 · NAS 本地服务（受保护的 HTTP API，仅用 Python 3 标准库）
+
+用途：让 WorkBuddy 定时任务/自动化或 MCP 适配器在拿不到 NAS 文件系统时，
+通过一个带令牌的 HTTPS 接口触发抓取、读取本次新增条目与板块统计；
+抓取与写入始终发生在 NAS 本地（news.json / science.json 落在词海 Web 目录）。
+
+接口（除 /health 外均需请求头 Authorization: Bearer <令牌>）：
+  GET  /health                         存活检查（无需令牌，不含路径/统计）
+  GET  /api/v1/status                  词海目录、各板块文章数/来源/更新时间、上次抓取结果
+  POST /api/v1/refresh                 运行 fetch_feeds.py 抓取并合并写入词海，返回本次新增报告
+                                       可选 JSON 请求体 {"timeout": 12}（单源超时 5~30 秒）
+  GET  /api/v1/latest                  最近一次新增报告（newCount / new / groups）
+  GET  /api/v1/articles?section=news&limit=10
+                                       某板块最近文章元数据（不含正文），section=news|science
+
+用法：
+  python3 vocab_hub.py --dir /volume1/web/vocab --config /volume1/vocab-tools/feeds.planb.json --port 8787
+  # 令牌：环境变量 VOCAB_HUB_TOKEN 优先；否则读 --token-file（默认 ~/.vocab_hub_token），不存在时自动生成
+  # 默认只监听 127.0.0.1；要让局域网访问加 --host 0.0.0.0，要让 WorkBuddy 云端/手机访问需经
+  # Cloudflare Tunnel / Tailscale Funnel / 反向代理等 HTTPS 入口，不要把明文端口直接暴露公网。
+
+安全性：
+  - 所有写操作只有「触发抓取」一种，且只按配置文件写入固定词海目录，不接受客户端传入路径；
+  - 令牌比较使用 hmac.compare_digest；请求体上限 4KB；同一时间只允许一个抓取任务（并发返回 409）；
+  - 响应带 Cache-Control: no-store、X-Content-Type-Options: nosniff；不返回配置文件里的 headers/凭据；
+  - 日志只记录方法/路径/状态码/耗时，不记录令牌。
+"""
+import argparse
+import datetime
+import hmac
+import json
+import os
+import secrets
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+SERVICE = 'vocab-hub'
+VERSION = '1.0'
+HERE = os.path.dirname(os.path.abspath(__file__))
+MAX_BODY = 4096
+DEFAULT_REFRESH_TIMEOUT = 12
+SECTIONS = ('news', 'science')
+
+
+def utc_now():
+    return datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def load_json(path, default=None):
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def log(msg):
+    print(f'[hub] {msg}', file=sys.stderr, flush=True)
+
+
+def resolve_token(token_file, env=os.environ):
+    """返回 (token, 来源描述, 是否新生成)。优先环境变量，其次令牌文件（不存在则生成 0600 文件）。"""
+    env_tok = (env.get('VOCAB_HUB_TOKEN') or '').strip()
+    if env_tok:
+        return env_tok, '环境变量 VOCAB_HUB_TOKEN', False
+    path = os.path.abspath(os.path.expanduser(token_file))
+    if os.path.exists(path):
+        try:
+            with open(path, 'r', encoding='utf-8') as f:
+                tok = f.read().strip()
+            if tok:
+                return tok, path, False
+        except OSError:
+            pass
+    tok = secrets.token_urlsafe(32)
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        f.write(tok + '\n')
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return tok, path, True
+
+
+def resolve_report_path(config_path, cfg):
+    """按 fetch_feeds.py 的规则解析 report 路径：配置里的相对路径相对配置文件目录。"""
+    base = os.path.dirname(os.path.abspath(config_path))
+    raw = cfg.get('report') if isinstance(cfg, dict) else ''
+    if raw:
+        raw = os.path.expanduser(str(raw))
+        return raw if os.path.isabs(raw) else os.path.normpath(os.path.join(base, raw))
+    return os.path.join(base, 'new-items.json')
+
+
+class Hub(object):
+    """持有词海目录、抓取配置与刷新锁，供 HTTP 处理器调用。"""
+
+    def __init__(self, vocab_dir, config, fetch_script, report_path, token,
+                 job_timeout=240, refresh_timeout=DEFAULT_REFRESH_TIMEOUT):
+        self.vocab_dir = os.path.abspath(vocab_dir)
+        self.config = os.path.abspath(config)
+        self.fetch_script = os.path.abspath(fetch_script)
+        self.report_path = os.path.abspath(report_path)
+        self.token = token
+        self.job_timeout = int(job_timeout)
+        self.refresh_timeout = int(refresh_timeout)
+        self._lock = threading.Lock()
+        self._refreshing = False
+
+    # ---------- 只读 ----------
+    @property
+    def refreshing(self):
+        return self._refreshing
+
+    def status(self):
+        sections = {}
+        for sec in SECTIONS:
+            data = load_json(os.path.join(self.vocab_dir, sec + '.json'))
+            if not isinstance(data, dict) or not isinstance(data.get('articles'), list):
+                sections[sec] = {'exists': False, 'count': 0}
+                continue
+            arts = data['articles']
+            sources = {}
+            newest = ''
+            for a in arts:
+                if not isinstance(a, dict):
+                    continue
+                name = a.get('source') or '未标注来源'
+                sources[name] = sources.get(name, 0) + 1
+                pub = a.get('publishedDate') or a.get('published') or ''
+                if isinstance(pub, str) and pub > newest:
+                    newest = pub
+            stats = data.get('stats') if isinstance(data.get('stats'), dict) else {}
+            sections[sec] = {
+                'exists': True,
+                'count': len(arts),
+                'generatedAt': data.get('generatedAt'),
+                'latestPublished': newest or None,
+                'sources': sources,
+                'feedsOk': stats.get('feedsOk'),
+                'feedsFail': stats.get('feedsFail'),
+            }
+        rep = self.latest()
+        return {
+            'ok': True,
+            'service': SERVICE,
+            'version': VERSION,
+            'time': utc_now(),
+            'vocabDir': self.vocab_dir,
+            'config': os.path.basename(self.config),
+            'refreshing': self.refreshing,
+            'sections': sections,
+            'lastReport': {'generatedAt': rep.get('generatedAt'), 'newCount': rep.get('newCount', 0)},
+        }
+
+    def latest(self):
+        rep = load_json(self.report_path)
+        if not isinstance(rep, dict):
+            return {'version': 1, 'generatedAt': None, 'newCount': 0, 'new': [], 'groups': []}
+        new = rep.get('new') if isinstance(rep.get('new'), list) else []
+        groups = rep.get('groups') if isinstance(rep.get('groups'), list) else []
+        return {
+            'version': rep.get('version', 1),
+            'generatedAt': rep.get('generatedAt'),
+            'newCount': rep.get('newCount', len(new)),
+            'new': new,
+            'groups': groups,
+        }
+
+    def articles(self, section, limit):
+        if section not in SECTIONS:
+            raise ValueError('section 只能是 news 或 science')
+        try:
+            limit = int(limit)
+        except (TypeError, ValueError):
+            limit = 10
+        limit = max(1, min(30, limit))
+        data = load_json(os.path.join(self.vocab_dir, section + '.json'))
+        arts = data.get('articles') if isinstance(data, dict) and isinstance(data.get('articles'), list) else []
+        items = []
+        for a in arts[:limit]:
+            if not isinstance(a, dict):
+                continue
+            summary = str(a.get('summary') or '')
+            if len(summary) > 500:
+                summary = summary[:500].rstrip() + '…'
+            items.append({
+                'id': a.get('id', ''),
+                'title': a.get('title', ''),
+                'source': a.get('source', ''),
+                'url': a.get('sourceUrl', ''),
+                'published': a.get('publishedDate') or a.get('published') or '',
+                'summary': summary,
+                'license': a.get('license') or 'unknown',
+                'partial': bool(a.get('partial')),
+            })
+        return {'ok': True, 'section': section, 'total': len(arts), 'items': items}
+
+    # ---------- 写操作：触发抓取 ----------
+    def refresh(self, timeout=None):
+        try:
+            t = int(timeout) if timeout is not None else self.refresh_timeout
+        except (TypeError, ValueError):
+            t = self.refresh_timeout
+        t = max(5, min(30, t))
+        if not self._lock.acquire(blocking=False):
+            return 409, {'ok': False, 'error': 'busy', 'message': '已有抓取任务在运行，请稍后再试'}
+        t0 = time.time()
+        self._refreshing = True
+        try:
+            cmd = [
+                sys.executable, self.fetch_script,
+                '--config', self.config,
+                '--vocab-dir', self.vocab_dir,
+                '--timeout', str(t),
+                '--report', self.report_path,
+            ]
+            try:
+                r = subprocess.run(
+                    cmd, cwd=os.path.dirname(self.fetch_script), capture_output=True,
+                    text=True, errors='replace', timeout=self.job_timeout,
+                )
+            except subprocess.TimeoutExpired:
+                return 504, {'ok': False, 'error': 'timeout',
+                             'message': f'抓取超过 {self.job_timeout} 秒未完成，已终止'}
+            out = (r.stdout or '') + (r.stderr or '')
+            failed = [ln[6:].strip() for ln in out.splitlines() if ln.startswith('[fail]')]
+            rep = self.latest()
+            payload = {
+                'ok': r.returncode == 0,
+                'exitCode': r.returncode,
+                'elapsedMs': int((time.time() - t0) * 1000),
+                'generatedAt': rep.get('generatedAt'),
+                'newCount': rep.get('newCount', 0),
+                'new': rep.get('new', []),
+                'groups': rep.get('groups', []),
+                'failed': failed,
+            }
+            if r.returncode != 0:
+                payload['error'] = 'fetch_failed'
+                payload['logTail'] = out[-2000:]
+            log(f'refresh done rc={r.returncode} new={payload["newCount"]} failed={len(failed)} '
+                f'elapsed={payload["elapsedMs"]}ms')
+            return (200 if r.returncode == 0 else 502), payload
+        except Exception as e:  # 不把堆栈泄露给客户端
+            log(f'refresh internal error: {type(e).__name__}: {e}')
+            return 500, {'ok': False, 'error': 'internal', 'message': '服务内部错误'}
+        finally:
+            self._refreshing = False
+            self._lock.release()
+
+
+class HubServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, addr, handler, hub):
+        super().__init__(addr, handler)
+        self.hub = hub
+
+
+class HubHandler(BaseHTTPRequestHandler):
+    server_version = 'VocabHub/' + VERSION
+    sys_version = ''
+
+    # ---------- 基础设施 ----------
+    def log_message(self, fmt, *args):
+        # 默认访问日志只记录方法/路径/状态（不记录请求头/令牌）
+        log(f'{self.address_string()} {fmt % args}')
+
+    def _send(self, code, obj, extra_headers=None):
+        body = json.dumps(obj, ensure_ascii=False).encode('utf-8')
+        self.send_response(code)
+        self.send_header('Content-Type', 'application/json; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        for k, v in (extra_headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _authorized(self):
+        header = self.headers.get('Authorization', '')
+        prefix = 'Bearer '
+        if not header.startswith(prefix):
+            return False
+        given = header[len(prefix):].strip()
+        return hmac.compare_digest(given.encode('utf-8'), self.server.hub.token.encode('utf-8'))
+
+    def _require_auth(self):
+        if self._authorized():
+            return True
+        self._send(401, {'ok': False, 'error': 'unauthorized', 'message': '缺少或错误的访问令牌'},
+                   {'WWW-Authenticate': 'Bearer'})
+        return False
+
+    def _read_json_body(self, required=False):
+        """读取可选 JSON 请求体；返回 (data, error_response)。"""
+        raw_len = self.headers.get('Content-Length', '')
+        if raw_len == '':
+            if required:
+                return None, (400, {'ok': False, 'error': 'bad_request', 'message': '缺少请求体'})
+            return {}, None
+        try:
+            length = int(raw_len)
+        except ValueError:
+            return None, (400, {'ok': False, 'error': 'bad_request', 'message': 'Content-Length 无效'})
+        if length < 0 or length > MAX_BODY:
+            return None, (413, {'ok': False, 'error': 'too_large', 'message': '请求体过大'})
+        if length == 0:
+            return {}, None
+        raw = self.rfile.read(length)
+        try:
+            data = json.loads(raw.decode('utf-8'))
+        except Exception:
+            return None, (400, {'ok': False, 'error': 'bad_request', 'message': '请求体不是合法 JSON'})
+        if not isinstance(data, dict):
+            return None, (400, {'ok': False, 'error': 'bad_request', 'message': '请求体应为 JSON 对象'})
+        return data, None
+
+    # ---------- 路由 ----------
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        path = parsed.path.rstrip('/') or '/'
+        hub = self.server.hub
+
+        if path == '/health':
+            return self._send(200, {'ok': True, 'service': SERVICE, 'version': VERSION, 'time': utc_now()})
+
+        if not self._require_auth():
+            return
+
+        if path == '/api/v1/status':
+            return self._send(200, hub.status())
+        if path == '/api/v1/latest':
+            return self._send(200, hub.latest())
+        if path == '/api/v1/articles':
+            qs = parse_qs(parsed.query)
+            section = (qs.get('section') or ['news'])[0]
+            limit = (qs.get('limit') or ['10'])[0]
+            try:
+                return self._send(200, hub.articles(section, limit))
+            except ValueError as e:
+                return self._send(400, {'ok': False, 'error': 'bad_request', 'message': str(e)})
+        if path == '/api/v1/refresh':
+            return self._send(405, {'ok': False, 'error': 'method_not_allowed', 'message': '请使用 POST'},
+                              {'Allow': 'POST'})
+        return self._send(404, {'ok': False, 'error': 'not_found', 'message': '接口不存在'})
+
+    def do_POST(self):
+        path = urlparse(self.path).path.rstrip('/') or '/'
+        if not self._require_auth():
+            return
+        if path != '/api/v1/refresh':
+            code = 405 if path in ('/api/v1/status', '/api/v1/latest', '/api/v1/articles') else 404
+            err = 'method_not_allowed' if code == 405 else 'not_found'
+            extra = {'Allow': 'GET'} if code == 405 else None
+            return self._send(code, {'ok': False, 'error': err}, extra)
+        body, err = self._read_json_body()
+        if err:
+            return self._send(err[0], err[1])
+        code, payload = self.server.hub.refresh(body.get('timeout'))
+        return self._send(code, payload)
+
+    def do_PUT(self):
+        self._method_not_allowed()
+
+    def do_DELETE(self):
+        self._method_not_allowed()
+
+    def do_PATCH(self):
+        self._method_not_allowed()
+
+    def do_OPTIONS(self):
+        self._method_not_allowed()
+
+    def _method_not_allowed(self):
+        self._send(405, {'ok': False, 'error': 'method_not_allowed'}, {'Allow': 'GET, POST'})
+
+
+def default_vocab_dir():
+    """默认词海目录：环境变量 > 仓库布局 ../dist > 与脚本同目录（扁平解压的部署包）> ../dist。"""
+    env = (os.environ.get('VOCAB_HUB_DIR') or '').strip()
+    if env:
+        return env
+    sibling = os.path.normpath(os.path.join(HERE, '..', 'dist'))
+    if os.path.isdir(sibling):
+        return sibling
+    if os.path.isfile(os.path.join(HERE, 'index.html')):
+        return HERE
+    return sibling
+
+
+def build_arg_parser():
+    ap = argparse.ArgumentParser(description='词海 · NAS 本地服务（带令牌的 HTTP API，仅用标准库）')
+    ap.add_argument('--dir', default=default_vocab_dir(),
+                    help='词海 Web 目录（index.html、news.json、science.json 所在目录；默认 ../dist，与 index.html 同目录时取脚本目录）')
+    ap.add_argument('--config', default=os.environ.get('VOCAB_HUB_CONFIG', os.path.join(HERE, 'feeds.planb.json')),
+                    help='fetch_feeds.py 的抓取配置（默认同目录 feeds.planb.json）')
+    ap.add_argument('--fetch-script', default=os.path.join(HERE, 'fetch_feeds.py'),
+                    help='抓取脚本路径（默认同目录 fetch_feeds.py）')
+    ap.add_argument('--host', default='127.0.0.1', help='监听地址（默认 127.0.0.1，仅本机；局域网用 0.0.0.0）')
+    ap.add_argument('--port', type=int, default=8787, help='监听端口（默认 8787）')
+    ap.add_argument('--token-file', default=os.environ.get('VOCAB_HUB_TOKEN_FILE', '~/.vocab_hub_token'),
+                    help='访问令牌文件（默认 ~/.vocab_hub_token；不存在时自动生成，权限 600）')
+    ap.add_argument('--job-timeout', type=int, default=240, help='单次抓取子进程超时秒数（默认 240）')
+    ap.add_argument('--refresh-timeout', type=int, default=DEFAULT_REFRESH_TIMEOUT,
+                    help='每个订阅源的抓取超时秒数（默认 12，请求体可覆盖 5~30）')
+    return ap
+
+
+def main(argv=None):
+    args = build_arg_parser().parse_args(argv)
+    vocab_dir = os.path.abspath(os.path.expanduser(args.dir))
+    config = os.path.abspath(os.path.expanduser(args.config))
+    fetch_script = os.path.abspath(os.path.expanduser(args.fetch_script))
+
+    if not os.path.isdir(vocab_dir):
+        print(f'[error] 词海目录不存在：{vocab_dir}（--dir 应为 index.html 所在目录）', file=sys.stderr)
+        return 2
+    if not os.path.isfile(config):
+        print(f'[error] 抓取配置不存在：{config}', file=sys.stderr)
+        return 2
+    if not os.path.isfile(fetch_script):
+        print(f'[error] 抓取脚本不存在：{fetch_script}', file=sys.stderr)
+        return 2
+    cfg = load_json(config)
+    if not isinstance(cfg, dict):
+        print(f'[error] 抓取配置不是合法 JSON 对象：{config}', file=sys.stderr)
+        return 2
+    report_path = resolve_report_path(config, cfg)
+
+    token, token_src, created = resolve_token(args.token_file)
+    if created:
+        print(f'[hub] 已生成访问令牌并保存到 {token_src}（权限 600）：{token}', flush=True)
+        print('[hub] 请妥善保存该令牌，之后不再重复显示；可在 WorkBuddy 请求头里用 Authorization: Bearer <令牌>。',
+              flush=True)
+    hub = Hub(vocab_dir, config, fetch_script, report_path, token,
+              job_timeout=args.job_timeout, refresh_timeout=args.refresh_timeout)
+    try:
+        httpd = HubServer((args.host, args.port), HubHandler, hub)
+    except OSError as e:
+        print(f'[error] 无法监听 {args.host}:{args.port}：{e}', file=sys.stderr)
+        return 1
+    print(f'[hub] 词海本地服务已启动：http://{args.host}:{args.port}', flush=True)
+    print(f'[hub] 词海目录：{vocab_dir}', flush=True)
+    print(f'[hub] 抓取配置：{config}', flush=True)
+    print(f'[hub] 令牌来源：{token_src}', flush=True)
+    if args.host not in ('127.0.0.1', 'localhost', '::1'):
+        print('[hub] 提示：当前非本机监听，请放在 HTTPS 入口（Cloudflare Tunnel/Tailscale/反代）之后，'
+              '不要把明文端口直接暴露公网。', flush=True)
+    try:
+        httpd.serve_forever(poll_interval=0.2)
+    except KeyboardInterrupt:
+        print('\n[hub] 正在退出…', flush=True)
+    finally:
+        httpd.server_close()
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

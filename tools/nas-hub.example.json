@@ -1,0 +1,5 @@
+{
+  "_说明": "复制本文件为 tools/nas-hub.json（已加入 .gitignore），填入 NAS 本地服务的 HTTPS 地址与访问令牌。token 在 NAS 上执行 cat ~/.vocab_hub_token 获取（或你启动服务时设置的 VOCAB_HUB_TOKEN）。仅供云端定时任务读取，不要把真实 token 提交到仓库或写进提示词。",
+  "url": "https://vocab-hub.example.com",
+  "token": "把 NAS 上 ~/.vocab_hub_token 的内容粘到这里"
+}

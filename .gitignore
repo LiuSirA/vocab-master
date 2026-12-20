@@ -2,6 +2,7 @@ node_modules/
 dist/
 *.zip
 tools/new-items.json
+tools/nas-hub.json
 tools/__pycache__/
 tests/__pycache__/
 *.pyc

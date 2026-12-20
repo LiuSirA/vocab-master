@@ -26,6 +26,7 @@ CASES = [
     ('reading_ai', 'test_reading_ai.py'),      # 阅读 AI 逐句讲解：离线降级/流式/缓存/重新生成
     ('reading_import', 'test_reading_import.py'),  # 阅读导入：英语新闻/科技科普、RSS/OPML/粘贴/书签脚本、NAS 同步
     ('feed_tools', 'test_feed_tools.py'),      # NAS 抓取脚本：RSS/Atom/OPML 生成同步 JSON、去重合并
+    ('vocab_hub', 'test_vocab_hub.py'),        # NAS 本地服务：HTTP API 鉴权/状态/刷新/并发锁 + 可选 MCP 适配器
     ('round5', 'test_round5.py'),            # 口语并入学习页
     ('review_fixes', 'test_review_fixes.py'),  # 备份脱敏/恢复回滚/麦克风竞态
     ('e2e_findings', 'test_e2e_findings.py'),  # 审查发现 P2-1/P3-1/P3-2/P3-3 复现与修复回归
