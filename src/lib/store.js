@@ -46,7 +46,7 @@ const DEFAULT_STATE = {
   // 阅读进度（独立于背词 FSRS，不计入每日目标/正确率）：
   // done: { [articleId]: { done: true, at } }；last: 上次阅读位置；fontSize/translation: 阅读偏好
   // imported: 本机导入的新闻/科普文章（含正文，本机保存，可单篇/全部删除）
-  reading: { done: {}, last: null, fontSize: 17, translation: true, imported: [] },
+  reading: { done: {}, last: null, fontSize: 17, translation: true, imported: [], autoSync: true },
 }
 
 const MNEMONIC_MAX = 300          // 本地保留上限（LRU 淘汰最旧）
@@ -108,7 +108,7 @@ function mergeReading(raw) {
       if (imported.length >= MAX_IMPORTED) break
     }
   }
-  return { done, last, fontSize, translation: r.translation !== false, imported }
+  return { done, last, fontSize, translation: r.translation !== false, imported, autoSync: r.autoSync !== false }
 }
 
 // 校验单篇导入文章（容错旧备份 / 手工改坏的数据）
@@ -846,6 +846,7 @@ export const store = {
         next.fontSize = Math.max(15, Math.min(22, fs))
       }
       if (patch && patch.translation !== undefined) next.translation = !!patch.translation
+      if (patch && patch.autoSync !== undefined) next.autoSync = !!patch.autoSync
       return { ...s, reading: next }
     })
   },

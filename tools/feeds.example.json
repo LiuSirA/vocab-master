@@ -1,0 +1,39 @@
+{
+  "_说明": "复制为 feeds.json 后按需修改。out/opml 相对本配置文件所在目录；VOA/NASA 等示例源请先在本机浏览器确认可用。许可标记：public-domain / cc / personal / unknown。运行：python3 fetch_feeds.py --config feeds.json",
+  "outputs": [
+    {
+      "out": "news.json",
+      "section": "news",
+      "merge": true,
+      "max": 60,
+      "feeds": [
+        {
+          "url": "https://learningenglish.voanews.com/podcast/?zoneId=4456",
+          "source": "VOA Learning English",
+          "license": "public-domain",
+          "limit": 8
+        },
+        {
+          "url": "https://learningenglish.voanews.com/podcast/?zoneId=5535",
+          "source": "VOA Learning English",
+          "license": "public-domain",
+          "limit": 8
+        }
+      ]
+    },
+    {
+      "out": "science.json",
+      "section": "science",
+      "merge": true,
+      "max": 60,
+      "feeds": [
+        {
+          "url": "https://science.nasa.gov/feed/",
+          "source": "NASA Science",
+          "license": "public-domain",
+          "limit": 8
+        }
+      ]
+    }
+  ]
+}

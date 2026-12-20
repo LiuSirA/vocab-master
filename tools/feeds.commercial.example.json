@@ -1,0 +1,37 @@
+{
+  "_说明": "商业媒体官方 RSS 示例（仅限个人学习，不能再分发；请先在浏览器确认地址可用，不需要的删除或设 enabled:false）。RSS 通常只提供摘要/导语，应用会标为「摘要/节选」；完整正文请在你能正常阅读的页面用书签脚本导入，不要绕过登录/付费墙。运行：python3 fetch_feeds.py --config feeds.commercial.example.json",
+  "outputs": [
+    {
+      "out": "news.json",
+      "section": "news",
+      "merge": true,
+      "max": 60,
+      "feeds": [
+        {
+          "url": "https://feeds.bbci.co.uk/news/world/rss.xml",
+          "source": "BBC News",
+          "license": "personal",
+          "limit": 5
+        },
+        {
+          "url": "https://www.theguardian.com/world/rss",
+          "source": "The Guardian",
+          "license": "personal",
+          "limit": 5
+        },
+        {
+          "url": "https://feeds.npr.org/1001/rss.xml",
+          "source": "NPR News",
+          "license": "personal",
+          "limit": 5
+        },
+        {
+          "url": "https://rss.nytimes.com/services/xml/rss/nyt/HomePage.xml",
+          "source": "The New York Times",
+          "license": "personal",
+          "limit": 5
+        }
+      ]
+    }
+  ]
+}

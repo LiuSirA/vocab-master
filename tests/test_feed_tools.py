@@ -63,10 +63,23 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
         pass
 
 
+COMMERCIAL = '''<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel>
+  <title>Daily Example</title>
+  <link>https://example.com</link>
+  <item>
+    <title>Commercial Story</title>
+    <link>https://example.com/news/1</link>
+    <pubDate>Sat, 19 Dec 2026 08:00:00 GMT</pubDate>
+    <description><![CDATA[<p>Commercial excerpt paragraph one with enough English words to read.</p><p>Second paragraph of the excerpt for reading practice.</p>]]></description>
+  </item>
+</channel></rss>'''
+
 with tempfile.TemporaryDirectory() as td:
     td = Path(td)
     (td / 'rss.xml').write_text(RSS, encoding='utf-8')
     (td / 'atom.xml').write_text(ATOM, encoding='utf-8')
+    (td / 'commercial.xml').write_text(COMMERCIAL, encoding='utf-8')
 
     srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), lambda *a, **k: Quiet(*a, directory=str(td), **k))
     port = srv.server_address[1]
@@ -118,7 +131,31 @@ with tempfile.TemporaryDirectory() as td:
         check('OPML 抓取成功', r.returncode == 0 and sci.exists(), (r.stdout + r.stderr).strip()[-120:])
         sd = json.loads(sci.read_text(encoding='utf-8'))
         check('science 板块与上限 2 生效', sd.get('section') == 'science' and len(sd['articles']) == 2 and all(a['section'] == 'science' for a in sd['articles']), (sd.get('section'), len(sd['articles'])))
-        check('科学源许可默认 unknown', any(a['license'] == 'unknown' for a in sd['articles']), [(a['license'], a['source']) for a in sd['articles']])
+        check('NASA 科学源许可自动判为公有领域', any(a['license'] == 'public-domain' for a in sd['articles']), [(a['license'], a['source']) for a in sd['articles']])
+
+        # --config 多输出组：逐源许可/来源、相对 out/opml、组内 limit/max
+        cfg = {
+            'outputs': [
+                {
+                    'out': 'cfg_news.json', 'section': 'news', 'merge': True,
+                    'feeds': [
+                        {'url': (td / 'rss.xml').as_uri(), 'license': 'public-domain', 'limit': 1},
+                        {'url': f'http://127.0.0.1:{port}/commercial.xml', 'license': 'personal', 'source': 'Daily Example', 'limit': 5},
+                    ],
+                },
+                {'out': 'cfg_science.json', 'section': 'science', 'opml': 'feeds.opml', 'max': 1},
+            ],
+        }
+        (td / 'feeds.json').write_text(json.dumps(cfg, ensure_ascii=False), encoding='utf-8')
+        r = run(['--config', str(td / 'feeds.json')])
+        check('--config 一次运行多输出组成功', r.returncode == 0 and (td / 'cfg_news.json').exists() and (td / 'cfg_science.json').exists(), (r.stdout + r.stderr).strip()[-120:])
+        cn = json.loads((td / 'cfg_news.json').read_text(encoding='utf-8'))
+        titles = [a['title'] for a in cn['articles']]
+        check('配置组逐源 limit 生效（VOA 仅 1 篇）', 'Test Story One' in titles and 'Test Story Two' not in titles, titles)
+        comm = next((a for a in cn['articles'] if a['title'] == 'Commercial Story'), None)
+        check('配置逐源 source/license 覆盖生效', comm is not None and comm['license'] == 'personal' and comm['source'] == 'Daily Example', (comm or {}).get('license'))
+        cs = json.loads((td / 'cfg_science.json').read_text(encoding='utf-8'))
+        check('配置组 opml 相对路径与 max 生效', cs['section'] == 'science' and len(cs['articles']) == 1 and cs['articles'][0]['license'] == 'public-domain', [(a['title'], a['license']) for a in cs['articles']])
 
         # 无参数错误提示
         r = run([])

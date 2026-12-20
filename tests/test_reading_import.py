@@ -28,7 +28,7 @@ def get_state(pg):
         const r = s.reading || {};
         return {
             imported: r.imported || [], done: r.done || {}, last: r.last || null,
-            daily: s.daily || {}, streak: s.streak || {},
+            autoSync: r.autoSync, daily: s.daily || {}, streak: s.streak || {},
         };
     }""")
 
@@ -282,19 +282,22 @@ try:
         pg2.on('console', lambda m: errs.append(m.text) if m.type == 'error' else None)
         pg2.goto(HTTP_URL, wait_until='load'); pg2.wait_for_timeout(1200)
         pg2.locator('.nav-item').nth(2).click(); pg2.wait_for_timeout(500)
-        pg2.locator('.rd-board', has_text='英语新闻').click(); pg2.wait_for_timeout(350)
-        pg2.locator('.rd-imp-bar .rd-imp-btn', has_text='同步').click(); pg2.wait_for_timeout(800)
+        pg2.locator('.rd-board', has_text='英语新闻').click(); pg2.wait_for_timeout(1100)
         toast = pg2.locator('.rd-toast').inner_text()
-        check('HTTP 下同步 news.json 成功新增 2 篇', '同步成功' in toast and pg2.locator('.imp-card').count() == 2, toast[:80])
-        check('同步卡片带来源、日期与许可标签', 'VOA Learning English' in pg2.locator('.imp-card').first.inner_text() and '公有领域' in pg2.locator('.imp-card').first.inner_text() and '2026-12-19' in pg2.locator('.imp-card').first.inner_text())
+        check('HTTP 下进入英语新闻板块自动同步 news.json 新增 2 篇', '已自动同步' in toast and pg2.locator('.imp-card').count() == 2, toast[:80])
+        check('自动同步卡片带来源、日期与许可标签', 'VOA Learning English' in pg2.locator('.imp-card').first.inner_text() and '公有领域' in pg2.locator('.imp-card').first.inner_text() and '2026-12-19' in pg2.locator('.imp-card').first.inner_text())
+        check('自动同步开关默认开启', pg2.locator('.rd-autosync input').is_checked() and get_state(pg2)['autoSync'] is True)
+        pg2.locator('.rd-autosync input').uncheck(); pg2.wait_for_timeout(350)
+        check('关闭自动同步写入本机偏好', get_state(pg2)['autoSync'] is False)
+        pg2.locator('.rd-autosync input').check(); pg2.wait_for_timeout(500)
+        check('重新开启自动同步且 10 分钟内不重复请求', get_state(pg2)['autoSync'] is True and pg2.locator('.imp-card').count() == 2)
         pg2.locator('.rd-imp-bar .rd-imp-btn', has_text='同步').click(); pg2.wait_for_timeout(700)
-        check('重复同步提示已是最新且不重复', '已是最新' in pg2.locator('.rd-toast').inner_text() and pg2.locator('.imp-card').count() == 2)
+        check('自动同步后手动同步提示已是最新且不重复', '已是最新' in pg2.locator('.rd-toast').inner_text() and pg2.locator('.imp-card').count() == 2)
         pg2.screenshot(path=os.path.join(TMP, 'shot_reading_import_news.png'))
 
-        pg2.locator('.rd-board', has_text='科技科普').click(); pg2.wait_for_timeout(350)
+        pg2.locator('.rd-board', has_text='科技科普').click(); pg2.wait_for_timeout(1100)
         check('切换到科技科普板块', pg2.locator('.view-header h1').inner_text() == '科技科普')
-        pg2.locator('.rd-imp-bar .rd-imp-btn', has_text='同步').click(); pg2.wait_for_timeout(800)
-        check('同步 science.json 新增 1 篇', pg2.locator('.imp-card').count() == 1 and 'NASA Test Discovery' in pg2.locator('.imp-card').inner_text())
+        check('进入科技科普板块自动同步 science.json 新增 1 篇', pg2.locator('.imp-card').count() == 1 and 'NASA Test Discovery' in pg2.locator('.imp-card').inner_text())
         pg2.locator('.imp-card').first.click(); pg2.wait_for_timeout(550)
         check('同步文章阅读器显示 CC 许可与 NASA 来源', 'NASA Science' in pg2.locator('.rd-source-imp').inner_text() and '开放许可' in pg2.locator('.rd-source-imp').inner_text())
         pg2.locator('.rd-back').click(); pg2.wait_for_timeout(400)

@@ -42,9 +42,10 @@ export default function ReadingView() {
   const { data } = useExamData(examKey)
   const bankSet = useMemo(() => new Set((data?.words || []).map((w) => w.w.toLowerCase())), [data])
 
-  const reading = state.reading || { done: {}, last: null, fontSize: 17, translation: true, imported: [] }
+  const reading = state.reading || { done: {}, last: null, fontSize: 17, translation: true, imported: [], autoSync: true }
   const done = reading.done || {}
   const imported = useMemo(() => (Array.isArray(reading.imported) ? reading.imported : []), [reading.imported])
+  const autoSyncOn = reading.autoSync !== false
   const progress = state.progress[examKey] || {}
   const favorites = state.favorites[examKey] || []
 
@@ -70,6 +71,8 @@ export default function ReadingView() {
   const listY = useRef(0)
   const backTimer = useRef(null)
   const msgTimer = useRef(null)
+  const syncingRef = useRef(false)
+  const autoTried = useRef({})
 
   // 个人生词率：按当前词库实时计算（不落盘）
   const statsById = useMemo(() => {
@@ -171,9 +174,14 @@ export default function ReadingView() {
     return res
   }
 
-  async function syncBoard() {
-    if (syncing || board === 'world') return
-    const file = SECTION_META[board]?.syncFile || `${board}.json`
+  async function syncBoard(opts = {}) {
+    const auto = !!opts.auto
+    if (syncingRef.current || board === 'world') return
+    const target = board
+    const file = SECTION_META[target]?.syncFile || `${target}.json`
+    // 自动同步仅在 HTTP(S) 部署（NAS）下进行；file:// 下静默跳过，保留手动导入
+    if (auto && (typeof location === 'undefined' || location.protocol === 'file:')) return
+    syncingRef.current = true
     setSyncing(true)
     try {
       if (typeof location !== 'undefined' && location.protocol === 'file:') {
@@ -189,12 +197,16 @@ export default function ReadingView() {
       } finally { clearTimeout(timer) }
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const data = await res.json()
-      const { items, invalid } = syncDataToImported(data, { section: board })
+      const { items, invalid } = syncDataToImported(data, { section: target })
       if (!items.length) throw new Error(invalid ? '同步文件中没有有效文章' : '同步文件为空')
       const r = store.addReadingImported(items)
-      if (r.added) toast(`同步成功：新增 ${r.added} 篇${r.skipped ? `，跳过 ${r.skipped} 篇已存在` : ''}${invalid ? `（${invalid} 条无效）` : ''}`)
-      else toast(`已是最新：${r.skipped} 篇均已存在`)
+      if (r.added) {
+        toast(`${auto ? '已自动同步' : '同步成功'}：新增 ${r.added} 篇${r.skipped ? `，跳过 ${r.skipped} 篇已存在` : ''}${invalid ? `（${invalid} 条无效）` : ''}`)
+      } else if (!auto) {
+        toast(`已是最新：${r.skipped} 篇均已存在`)
+      }
     } catch (e) {
+      if (auto) return // 自动同步失败保持静默（不提示、不打断阅读）
       if (e?.code === 'FILE' || (typeof location !== 'undefined' && location.protocol === 'file:')) {
         toast(`file:// 下浏览器禁止读取本地 ${file}：请部署到 NAS/HTTP 后同步，或改用「导入」选择该文件`)
       } else if (e?.name === 'AbortError') {
@@ -203,6 +215,7 @@ export default function ReadingView() {
         toast(`同步失败：${e?.message || `请确认应用同目录存在 ${file}`}`)
       }
     } finally {
+      syncingRef.current = false
       setSyncing(false)
     }
   }
@@ -220,6 +233,17 @@ export default function ReadingView() {
     setImpQuery('')
     toast('已清空本板块导入文章')
   }
+
+  // 进入「英语新闻 / 科技科普」时自动同步同目录 JSON（HTTP(S) 部署且开启自动同步；10 分钟内不重复）
+  useEffect(() => {
+    if (board === 'world' || activeId || !autoSyncOn) return
+    if (typeof location === 'undefined' || !/^https?:$/.test(location.protocol)) return
+    const now = Date.now()
+    if (now - (autoTried.current[board] || 0) < 10 * 60 * 1000) return
+    autoTried.current[board] = now
+    syncBoard({ auto: true })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [board, activeId, autoSyncOn])
 
   useEffect(() => () => {
     if (backTimer.current) clearTimeout(backTimer.current)
@@ -329,9 +353,20 @@ export default function ReadingView() {
           </div>
           <div className="rd-imp-actions">
             <button type="button" className="rd-imp-btn primary" onClick={() => setImpOpen(true)}><Upload size={15} /> 导入</button>
-            <button type="button" className="rd-imp-btn" disabled={syncing} onClick={syncBoard}>
+            <button type="button" className="rd-imp-btn" disabled={syncing} onClick={() => syncBoard()}>
               <RefreshCw size={15} className={syncing ? 'spin' : ''} /> {syncing ? '同步中…' : `同步 ${meta.syncFile}`}
             </button>
+            <label
+              className="rd-autosync"
+              title={`通过 NAS/HTTP 访问时，进入本板块自动读取同目录 ${meta.syncFile}（10 分钟内最多一次，仅新增条目入库）；file:// 打开时需手动导入`}
+            >
+              <input
+                type="checkbox"
+                checked={autoSyncOn}
+                onChange={(e) => store.setReadingPref({ autoSync: e.target.checked })}
+              />
+              <span>自动同步</span>
+            </label>
             {boardImported.length > 0 && (
               <button type="button" className="rd-imp-btn danger" onClick={() => setConfirmClear(true)}><Trash2 size={15} /> 清空</button>
             )}
@@ -410,7 +445,7 @@ export default function ReadingView() {
                   <p>支持 RSS/Atom 文件、粘贴网页或书签脚本、NAS 定时生成的 {meta.syncFile}；内容只保存在本机浏览器，可点词查义、朗读与 AI 逐句讲解。</p>
                   <div className="rd-imp-empty-actions">
                     <button type="button" className="rd-imp-btn primary" onClick={() => setImpOpen(true)}><Upload size={15} /> 导入第一篇文章</button>
-                    <button type="button" className="rd-imp-btn" onClick={syncBoard}><RefreshCw size={15} /> 同步 {meta.syncFile}</button>
+                    <button type="button" className="rd-imp-btn" onClick={() => syncBoard()}><RefreshCw size={15} /> 同步 {meta.syncFile}</button>
                   </div>
                   <p className="rd-imp-legal">VOA Learning English 文本属美国政府作品（公有领域，须注明 learningenglish.voanews.com）；商业媒体内容仅供你个人学习导入，请勿再分发。</p>
                 </>

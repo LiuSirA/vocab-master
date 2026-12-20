@@ -6,18 +6,24 @@
 生成应用「英语新闻 / 科技科普」板块可同步的 news.json / science.json。
 
 用法示例：
-  # 1) 直接抓取 VOA Learning English 示例源（请先在浏览器确认 RSS 地址可用）
+  # 1) 推荐：用配置一次抓取 news.json + science.json（可逐源设来源/许可/篇数）
+  python3 fetch_feeds.py --config feeds.json
+
+  # 2) 直接抓取 VOA Learning English 示例源（请先在浏览器确认 RSS 地址可用）
   python3 fetch_feeds.py --voa --section news --out news.json --merge
 
-  # 2) 抓取你自己的订阅源 / OPML 导出文件
+  # 3) 抓取你自己的订阅源 / OPML 导出文件
   python3 fetch_feeds.py --feed https://example.com/rss.xml --section science --out science.json --merge
   python3 fetch_feeds.py --opml feeds.opml --section news --out news.json --merge
 
-  # 3) 本地测试（file:// 可用）
+  # 4) 本地测试（file:// 可用）
   python3 fetch_feeds.py --feed file:///tmp/sample.rss --section news --out /tmp/news.json --dry-run
 
-定时任务（群晖/威联通 NAS，每天 07:30 抓取）：
-  30 7 * * * cd /volume1/web/vocab && /usr/bin/python3 fetch_feeds.py --voa --section news --out news.json --merge >> fetch.log 2>&1
+定时任务（群晖/威联通 NAS，每天 07:30 抓取；配置与输出可放同目录）：
+  30 7 * * * cd /volume1/web/vocab && /usr/bin/python3 fetch_feeds.py --config feeds.json >> fetch.log 2>&1
+
+配置示例见同目录 feeds.example.json（VOA/NASA 等）与 feeds.commercial.example.json（商业媒体官方 RSS，
+仅限个人学习，须逐源核实许可与条款）。脚本只抓取订阅源提供的内容，不绕过登录/付费墙/反爬。
 
 版权：VOA Learning English 文本/音频属美国政府作品（公有领域），转载须注明 learningenglish.voanews.com；
 配图可能来自 AP/Reuters 等第三方，不在本脚本抓取范围内。其它来源请遵守各自许可，输出仅供个人学习。
@@ -421,8 +427,143 @@ def merge_articles(existing, incoming, max_items=60):
     return merged
 
 
+def guess_license(url, info, label=''):
+    """按来源域名/标题判断默认许可（可在配置中逐源覆盖）。"""
+    host = (urlparse(url).netloc or '').lower()
+    hay = ' '.join([host, (info.get('title') or ''), (label or '')]).lower()
+    if 'voanews.com' in host or re.search(r'\bvoa\b', hay):
+        return 'public-domain'
+    if host.endswith('.gov') or host.endswith('.mil') or re.search(r'\b(nasa|noaa|smithsonian)\b', hay):
+        return 'public-domain'
+    return 'unknown'
+
+
+ALLOWED_LICENSES = ('public-domain', 'cc', 'personal', 'unknown')
+
+
+def collect_group_feeds(group, base_dir=''):
+    """把配置组整理为 feed 条目列表：{label, url, source, license, limit}"""
+    feeds = []
+    if group.get('voa'):
+        for label, url in VOA_FEEDS:
+            feeds.append({'label': label, 'url': url})
+    opml_path = group.get('opml')
+    if opml_path:
+        cand = opml_path if os.path.isabs(opml_path) else (os.path.join(base_dir, opml_path) if base_dir else opml_path)
+        if not os.path.exists(cand) and os.path.exists(opml_path):
+            cand = opml_path
+        try:
+            with open(cand, 'r', encoding='utf-8') as f:
+                opml_feeds = parse_opml_text(f.read())
+            feeds.extend({'label': f['title'], 'url': f['xmlUrl']} for f in opml_feeds)
+            print(f'[opml] 读取到 {len(opml_feeds)} 个订阅源：{cand}')
+        except Exception as e:
+            print(f'[error] 读取 OPML 失败：{e}', file=sys.stderr)
+    for raw in group.get('feeds') or []:
+        if isinstance(raw, str):
+            if raw.strip():
+                feeds.append({'label': '', 'url': raw.strip()})
+        elif isinstance(raw, dict):
+            if raw.get('enabled') is False:
+                continue
+            u = str(raw.get('url') or '').strip()
+            if not u:
+                continue
+            lic = str(raw.get('license') or '').strip()
+            if lic and lic not in ALLOWED_LICENSES:
+                print(f'[warn] 未知许可标记「{lic}」（{u}），已忽略，将自动判断。', file=sys.stderr)
+                lic = ''
+            feeds.append({
+                'label': str(raw.get('title') or raw.get('label') or ''),
+                'url': u,
+                'source': str(raw.get('source') or '').strip(),
+                'license': lic,
+                'limit': raw.get('limit'),
+            })
+    return feeds
+
+
+def run_group(group, opts, base_dir=''):
+    """抓取一个输出组并写入 JSON，返回退出码（0 成功，1 失败）。"""
+    section = group.get('section', 'news')
+    if section not in ('news', 'science'):
+        section = 'news'
+    out_path = group.get('out') or ('news.json' if section == 'news' else 'science.json')
+    if base_dir and not os.path.isabs(out_path):
+        out_path = os.path.join(base_dir, out_path)
+    merge = bool(group['merge']) if 'merge' in group else True
+    max_items = int(group.get('max') or opts.get('max') or 60)
+    default_limit = int(group.get('limit') or opts.get('limit') or 8)
+    timeout = int(opts.get('timeout') or 20)
+    dry_run = bool(opts.get('dry_run'))
+
+    feeds = collect_group_feeds(group, base_dir)
+    if not feeds:
+        print(f'[error] {out_path}：没有可抓取的订阅源（检查 feeds / opml / voa 配置）。', file=sys.stderr)
+        return 2
+
+    now_iso = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    existing, old_meta = load_existing(out_path) if merge else ([], None)
+    incoming = []
+    ok_feeds = 0
+    fail_feeds = 0
+    for f in feeds:
+        label, url = f.get('label') or '', f.get('url') or ''
+        try:
+            xml_text = fetch_text(url, timeout=timeout)
+            limit = int(f.get('limit') or default_limit)
+            info, items = parse_feed_text(xml_text, limit=max(1, limit))
+            lic = f.get('license') or group.get('license') or opts.get('license') or guess_license(url, info, label)
+            src_override = f.get('source') or group.get('source') or opts.get('source')
+            if src_override:
+                src_default = src_override
+            elif guess_license(url, info, label) == 'public-domain' and 'voa' in (url + ' ' + label + ' ' + (info.get('title') or '')).lower() and not info.get('title'):
+                src_default = 'VOA Learning English'
+            else:
+                src_default = info.get('title') or label or urlparse(url).netloc or '未标注来源'
+            count = 0
+            for it in items:
+                art = make_article(it, section, lic, src_default, now_iso)
+                if art:
+                    incoming.append(art)
+                    count += 1
+            ok_feeds += 1
+            print(f'[ok] {info.get("title") or label or url}：{count} 篇（来源 {url}）')
+        except Exception as e:
+            fail_feeds += 1
+            print(f'[fail] {label or url}：{e}', file=sys.stderr)
+
+    if not incoming and not existing:
+        print(f'[error] {out_path}：没有抓取到任何文章，未生成文件。', file=sys.stderr)
+        return 1
+
+    merged = merge_articles(existing, incoming, max_items=max(1, max_items))
+    lics = {a.get('license') for a in merged if a.get('license')}
+    payload_license = next(iter(lics)) if len(lics) == 1 else 'unknown'
+    srcs = {a.get('source') for a in merged if a.get('source')}
+    payload = {
+        'version': 1,
+        'generatedAt': now_iso,
+        'section': section,
+        'license': payload_license,
+        'source': (next(iter(srcs)) if len(srcs) == 1 else ((old_meta or {}).get('source') or '多个来源')),
+        'articles': merged,
+        'stats': {'feedsOk': ok_feeds, 'feedsFail': fail_feeds, 'fetched': len(incoming), 'total': len(merged)},
+    }
+    if dry_run:
+        print(f'[dry-run] {out_path}：抓取到 {len(incoming)} 篇，合并后共 {len(merged)} 篇（不写文件）')
+        return 0
+    tmp = out_path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(payload, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, out_path)
+    print(f'[done] 写入 {out_path}：抓取 {len(incoming)} 篇，合并后 {len(merged)} 篇（成功源 {ok_feeds}，失败源 {fail_feeds}）')
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description='抓取 RSS/Atom 生成词海阅读板块同步文件（news.json / science.json）')
+    ap.add_argument('--config', default='', help='JSON 配置：一次运行多个输出组（news/science、逐源许可与来源），out/opml 相对配置文件目录')
     ap.add_argument('--section', choices=['news', 'science'], default='news', help='输出板块（默认 news）')
     ap.add_argument('--out', default='', help='输出文件（默认 news.json 或 science.json）')
     ap.add_argument('--feed', action='append', default=[], help='RSS/Atom 地址（可多次指定，支持 file://）')
@@ -437,79 +578,46 @@ def main(argv=None):
     ap.add_argument('--dry-run', action='store_true', help='只抓取并打印统计，不写文件')
     args = ap.parse_args(argv)
 
-    out_path = args.out or ('news.json' if args.section == 'news' else 'science.json')
-    feeds = []
-    if args.opml:
-        try:
-            with open(args.opml, 'r', encoding='utf-8') as f:
-                opml_feeds = parse_opml_text(f.read())
-            feeds.extend((f['title'], f['xmlUrl']) for f in opml_feeds)
-            print(f'[opml] 读取到 {len(opml_feeds)} 个订阅源：{args.opml}')
-        except Exception as e:
-            print(f'[error] 读取 OPML 失败：{e}', file=sys.stderr)
-    for u in args.feed:
-        feeds.append(('', u.strip()))
-    if args.voa:
-        feeds.extend(VOA_FEEDS)
-        print('[warn] --voa 使用内置示例源，VOA 可能改版；请先用浏览器确认 RSS 地址仍可用。', file=sys.stderr)
-    if not feeds:
-        ap.print_help()
-        print('\n[error] 请至少指定 --feed URL、--opml 文件 或 --voa。', file=sys.stderr)
-        return 2
-
-    now_iso = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-    existing, old_meta = load_existing(out_path) if args.merge else ([], None)
-    incoming = []
-    ok_feeds = 0
-    fail_feeds = 0
-    for label, url in feeds:
-        try:
-            xml_text = fetch_text(url, timeout=args.timeout)
-            info, items = parse_feed_text(xml_text, limit=max(1, args.limit))
-            is_voa = 'voanews.com' in (urlparse(url).netloc.lower()) or 'voa' in (info.get('title') or '').lower() or 'voa' in label.lower()
-            lic = args.license or ('public-domain' if is_voa else 'unknown')
-            if args.source:
-                src_default = args.source
-            elif is_voa and not info.get('title'):
-                src_default = 'VOA Learning English'
-            else:
-                src_default = info.get('title') or label or urlparse(url).netloc or '未标注来源'
-            count = 0
-            for it in items:
-                art = make_article(it, args.section, lic, src_default, now_iso)
-                if art:
-                    incoming.append(art)
-                    count += 1
-            ok_feeds += 1
-            print(f'[ok] {info.get("title") or label or url}：{count} 篇（来源 {url}）')
-        except Exception as e:
-            fail_feeds += 1
-            print(f'[fail] {label or url}：{e}', file=sys.stderr)
-
-    if not incoming and not existing:
-        print('[error] 没有抓取到任何文章，未生成文件。', file=sys.stderr)
-        return 1
-
-    merged = merge_articles(existing, incoming, max_items=max(1, args.max))
-    added = len(merged) - min(len(existing), len(merged))
-    payload = {
-        'version': 1,
-        'generatedAt': now_iso,
-        'section': args.section,
-        'license': 'public-domain' if args.section == 'news' and any(a.get('license') == 'public-domain' for a in merged) else (args.license or 'unknown'),
-        'source': (old_meta or {}).get('source') or ('VOA Learning English' if any('voa' in (a.get('source') or '').lower() for a in merged) else 'RSS 订阅源'),
-        'articles': merged,
-        'stats': {'feedsOk': ok_feeds, 'feedsFail': fail_feeds, 'fetched': len(incoming), 'total': len(merged)},
+    opts = {
+        'dry_run': args.dry_run, 'timeout': args.timeout, 'limit': args.limit,
+        'max': args.max, 'license': args.license, 'source': args.source, 'merge': args.merge,
     }
-    if args.dry_run:
-        print(f'[dry-run] 抓取到 {len(incoming)} 篇，合并后共 {len(merged)} 篇（不写文件）')
-        return 0
-    tmp = out_path + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as f:
-        json.dump(payload, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, out_path)
-    print(f'[done] 写入 {out_path}：抓取 {len(incoming)} 篇，合并后 {len(merged)} 篇（成功源 {ok_feeds}，失败源 {fail_feeds}）')
-    return 0
+
+    if args.config:
+        try:
+            with open(args.config, 'r', encoding='utf-8') as f:
+                cfg = json.load(f)
+        except Exception as e:
+            print(f'[error] 读取配置失败：{args.config}：{e}', file=sys.stderr)
+            return 2
+        groups = cfg.get('outputs') if isinstance(cfg, dict) else None
+        if groups is None and isinstance(cfg, dict) and any(k in cfg for k in ('feeds', 'opml', 'voa')):
+            groups = [cfg]
+        if not isinstance(groups, list) or not groups:
+            print('[error] 配置文件需要包含非空的 "outputs" 数组（或单个输出组）。', file=sys.stderr)
+            return 2
+        base_dir = os.path.dirname(os.path.abspath(args.config))
+        code = 0
+        for idx, g in enumerate(groups):
+            if not isinstance(g, dict):
+                print(f'[error] outputs[{idx}] 不是对象，已跳过。', file=sys.stderr)
+                code = max(code, 1)
+                continue
+            rc = run_group(g, opts, base_dir=base_dir)
+            if rc:
+                code = max(code, rc)
+        return code
+
+    group = {
+        'section': args.section, 'out': args.out, 'merge': args.merge,
+        'voa': args.voa, 'opml': args.opml, 'feeds': args.feed,
+        'limit': args.limit, 'max': args.max, 'license': args.license, 'source': args.source,
+    }
+    if not args.feed and not args.opml and not args.voa:
+        ap.print_help()
+        print('\n[error] 请至少指定 --config 配置文件、--feed URL、--opml 文件 或 --voa。', file=sys.stderr)
+        return 2
+    return run_group(group, opts)
 
 
 if __name__ == '__main__':
