@@ -274,6 +274,20 @@ with sync_playwright() as p:
     pg.locator('.acct-head .icon-btn').click(); pg.wait_for_timeout(300)
     pg.locator('.accent-mode', has_text='浅色').click(); pg.wait_for_timeout(300)
 
+    # ============ 7. 关于页 ============
+    pg.locator('.about-entry').click(); pg.wait_for_timeout(350)
+    about_txt = pg.locator('.about-view').inner_text()
+    check('设置页可进入关于页', pg.locator('.about-view h1').inner_text() == '关于词海' and 'liusir' in about_txt)
+    check('关于页包含作者与版本', '作者：liusir' in about_txt and 'v1.2.0' in about_txt and 'Vocab Master' in about_txt)
+    check('关于页包含特性/隐私/来源/免责声明', all(k in about_txt for k in ['主要特性', '数据与隐私', '数据来源与许可', '使用提示与免责声明', 'Project Gutenberg', 'ECDICT']))
+    pg.set_viewport_size({'width': 390, 'height': 844}); pg.wait_for_timeout(250)
+    sw = pg.evaluate('() => ({ sw: document.documentElement.scrollWidth, iw: window.innerWidth })')
+    check('关于页 390px 无横向溢出', sw['sw'] <= sw['iw'], str(sw))
+    pg.screenshot(path=f'{TMP}/shot_about_390.png', full_page=True)
+    pg.set_viewport_size({'width': 560, 'height': 950}); pg.wait_for_timeout(200)
+    pg.locator('.about-view .acct-head .icon-btn').click(); pg.wait_for_timeout(300)
+    check('关于页返回设置', pg.locator('.about-entry').count() == 1 and pg.locator('.about-view').count() == 0)
+
     b.close()
 
 srv.shutdown()

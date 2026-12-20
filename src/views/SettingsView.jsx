@@ -11,6 +11,7 @@ import { AI_PRESETS, getAIStatus, askAI } from '../lib/ai.js'
 import { downloadJSON, backupFilename, parseBackupText } from '../lib/backup.js'
 import AccountView from './AccountView.jsx'
 import LanAccountView from './LanAccountView.jsx'
+import AboutView from './AboutView.jsx'
 
 export default function SettingsView({ onLogout }) {
   const state = useStore()
@@ -141,6 +142,10 @@ export default function SettingsView({ onLogout }) {
     return remoteMode
       ? <LanAccountView onBack={() => setPage('main')} onLogout={onLogout} />
       : <AccountView onBack={() => setPage('main')} />
+  }
+
+  if (page === 'about') {
+    return <AboutView onBack={() => setPage('main')} />
   }
 
   return (
@@ -527,7 +532,14 @@ export default function SettingsView({ onLogout }) {
         </p>
       </section>
 
-      <div className="about-note"><Info size={14} /> 词海 Vocab Master · 基于间隔重复算法 · 离线可用</div>
+      <button className="panel about-entry" onClick={() => setPage('about')}>
+        <span className="about-entry-icon"><Info size={17} /></span>
+        <span className="about-entry-text">
+          <strong>关于词海</strong>
+          <em>作者 liusir · 版本 1.2.0 · 基于间隔重复算法 · 离线可用</em>
+        </span>
+        <span className="link-btn">查看 <ChevronRight size={14} /></span>
+      </button>
 
       {msg && <div className="toast"><Check size={16} /> {msg}</div>}
     </div>
