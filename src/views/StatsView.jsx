@@ -1,6 +1,7 @@
 import React, { useMemo, useState, useRef, useEffect } from 'react'
-import { Flame, Target, TrendingUp, CalendarDays, CheckCircle2, Brain, AlertTriangle, BarChart3, Mic, ClipboardList, Sparkles } from 'lucide-react'
+import { Flame, Target, TrendingUp, CalendarDays, CheckCircle2, Brain, AlertTriangle, BarChart3, Mic, ClipboardList, Sparkles, BookOpen } from 'lucide-react'
 import { useStore, todayStr } from '../lib/store.js'
+import { readingSummary } from '../lib/reading.js'
 import { EXAMS, useExamData } from '../lib/data.js'
 import { mastery, retrievability } from '../lib/fsrs.js'
 import { buildDiagnosis } from '../lib/diagnosis.js'
@@ -110,6 +111,7 @@ export default function StatsView() {
   }, [state.daily])
 
   const days = lastNDays(35)
+  const rs = useMemo(() => readingSummary(state.reading), [state.reading])
   const dayCount = (d) => (state.daily[d]?.total || 0) + (state.daily[d]?.speak || 0)
   const maxStudy = Math.max(1, ...days.map(dayCount))
   const week = lastNDays(7)
@@ -183,6 +185,22 @@ export default function StatsView() {
           <span>本周学习</span>
         </div>
       </div>
+
+      <section className="panel rd-stat-panel">
+        <div className="panel-head">
+          <div className="panel-title"><BookOpen size={17} /> 阅读统计</div>
+          <span className="panel-hint">独立记录 · 不计入背词目标</span>
+        </div>
+        <p className="model-note">阅读器内停留且页面可见时按天累计时长；读完篇数来自阅读器的「已读」标记（含导入文章）。</p>
+        <div className="overview-grid rd-stat-grid">
+          <div><span>累计阅读</span><strong>{rs.totalMin} 分钟</strong></div>
+          <div><span>今日阅读</span><strong>{rs.todayMin} 分钟</strong></div>
+          <div><span>阅读天数</span><strong>{rs.days} 天</strong></div>
+          <div><span>连续阅读</span><strong>{rs.streak} 天</strong></div>
+          <div><span>读完篇数</span><strong>{rs.doneCount} 篇</strong></div>
+          <div><span>本周阅读</span><strong>{rs.weekMin} 分钟</strong></div>
+        </div>
+      </section>
 
       <section className="panel">
         <div className="panel-head">

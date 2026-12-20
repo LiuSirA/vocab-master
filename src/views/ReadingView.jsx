@@ -6,8 +6,8 @@ import {
 import { useStore, store } from '../lib/store.js'
 import { useExamData, EXAMS } from '../lib/data.js'
 import {
-  bankStats, collectionProgress, filterArticles, labelOf, lengthTier, overallStats, sortArticles,
-  LEVELS, FORMS, THEMES, REGIONS, ERAS, LENGTH_TIERS, SORTS,
+  bankStats, collectionProgress, filterArticles, filterImported, labelOf, lengthTier, overallStats,
+  readingSummary, sortArticles, LEVELS, FORMS, THEMES, REGIONS, ERAS, LENGTH_TIERS, SORTS,
 } from '../lib/reading.js'
 import { BOARDS, LICENSE_LABELS, SECTION_META, syncDataToImported } from '../lib/feed.js'
 import ArticleReader from '../components/ArticleReader.jsx'
@@ -42,10 +42,11 @@ export default function ReadingView() {
   const { data } = useExamData(examKey)
   const bankSet = useMemo(() => new Set((data?.words || []).map((w) => w.w.toLowerCase())), [data])
 
-  const reading = state.reading || { done: {}, last: null, fontSize: 17, translation: true, imported: [], autoSync: true }
+  const reading = state.reading || { done: {}, last: null, fontSize: 17, translation: true, imported: [], autoSync: true, autoSyncMin: 10, time: {} }
   const done = reading.done || {}
   const imported = useMemo(() => (Array.isArray(reading.imported) ? reading.imported : []), [reading.imported])
   const autoSyncOn = reading.autoSync !== false
+  const autoSyncMin = reading.autoSyncMin || 10
   const progress = state.progress[examKey] || {}
   const favorites = state.favorites[examKey] || []
 
@@ -63,6 +64,9 @@ export default function ReadingView() {
   const [sort, setSort] = useState('default')
   const [more, setMore] = useState(false)
   const [impQuery, setImpQuery] = useState('')
+  const [impSource, setImpSource] = useState('')
+  const [impStatus, setImpStatus] = useState('')
+  const [impSort, setImpSort] = useState('new')
   const [impOpen, setImpOpen] = useState(false)
   const [syncing, setSyncing] = useState(false)
   const [pendingDel, setPendingDel] = useState(null)
@@ -73,6 +77,8 @@ export default function ReadingView() {
   const msgTimer = useRef(null)
   const syncingRef = useRef(false)
   const autoTried = useRef({})
+  const boardRef = useRef(board)
+  boardRef.current = board
 
   // 个人生词率：按当前词库实时计算（不落盘）
   const statsById = useMemo(() => {
@@ -122,11 +128,16 @@ export default function ReadingView() {
   )
   const boardList = board === 'world' ? articles : boardImported
   const impOverall = useMemo(() => overallStats(boardImported, done), [boardImported, done])
-  const impSorted = useMemo(() => {
-    const q = impQuery.trim().toLowerCase()
-    if (!q) return boardImported
-    return boardImported.filter((a) => [a.title, a.source, a.author, a.summary].filter(Boolean).join(' ').toLowerCase().includes(q))
-  }, [boardImported, impQuery])
+  const rsum = useMemo(() => readingSummary(reading), [reading])
+  const impSources = useMemo(
+    () => [...new Set(boardImported.map((a) => a.source).filter(Boolean))].sort((a, b) => a.localeCompare(b)),
+    [boardImported]
+  )
+  const impSorted = useMemo(
+    () => filterImported(boardImported, { query: impQuery, source: impSource, status: impStatus, sort: impSort }, done),
+    [boardImported, impQuery, impSource, impStatus, impSort, done]
+  )
+  const impFiltered = !!(impQuery || impSource || impStatus || impSort !== 'new')
 
   const moreCount = [theme, region, era, length, collection, unread ? '1' : ''].filter(Boolean).length
   const anyFilter = !!(query || level || form || theme || region || era || collection || length || unread)
@@ -147,7 +158,17 @@ export default function ReadingView() {
     setActiveId(null)
     setBoard(key)
     setImpQuery('')
+    setImpSource('')
+    setImpStatus('')
+    setImpSort('new')
     setMsg('')
+  }
+
+  function clearImpFilters() {
+    setImpQuery('')
+    setImpSource('')
+    setImpStatus('')
+    setImpSort('new')
   }
 
   function openArticle(id) {
@@ -200,13 +221,15 @@ export default function ReadingView() {
       const { items, invalid } = syncDataToImported(data, { section: target })
       if (!items.length) throw new Error(invalid ? '同步文件中没有有效文章' : '同步文件为空')
       const r = store.addReadingImported(items)
-      if (r.added) {
+      const stillHere = boardRef.current === target
+      if (r.added && stillHere) {
         toast(`${auto ? '已自动同步' : '同步成功'}：新增 ${r.added} 篇${r.skipped ? `，跳过 ${r.skipped} 篇已存在` : ''}${invalid ? `（${invalid} 条无效）` : ''}`)
-      } else if (!auto) {
+      } else if (!auto && stillHere) {
         toast(`已是最新：${r.skipped} 篇均已存在`)
       }
     } catch (e) {
       if (auto) return // 自动同步失败保持静默（不提示、不打断阅读）
+      if (boardRef.current !== target) return // 已切换板块：不把旧板块的同步结果提示到新板块
       if (e?.code === 'FILE' || (typeof location !== 'undefined' && location.protocol === 'file:')) {
         toast(`file:// 下浏览器禁止读取本地 ${file}：请部署到 NAS/HTTP 后同步，或改用「导入」选择该文件`)
       } else if (e?.name === 'AbortError') {
@@ -234,16 +257,16 @@ export default function ReadingView() {
     toast('已清空本板块导入文章')
   }
 
-  // 进入「英语新闻 / 科技科普」时自动同步同目录 JSON（HTTP(S) 部署且开启自动同步；10 分钟内不重复）
+  // 进入「英语新闻 / 科技科普」时自动同步同目录 JSON（HTTP(S) 部署且开启自动同步；默认 10 分钟内不重复，可配置）
   useEffect(() => {
     if (board === 'world' || activeId || !autoSyncOn) return
     if (typeof location === 'undefined' || !/^https?:$/.test(location.protocol)) return
     const now = Date.now()
-    if (now - (autoTried.current[board] || 0) < 10 * 60 * 1000) return
+    if (now - (autoTried.current[board] || 0) < autoSyncMin * 60 * 1000) return
     autoTried.current[board] = now
     syncBoard({ auto: true })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [board, activeId, autoSyncOn])
+  }, [board, activeId, autoSyncOn, autoSyncMin])
 
   useEffect(() => () => {
     if (backTimer.current) clearTimeout(backTimer.current)
@@ -265,6 +288,7 @@ export default function ReadingView() {
           rate={state.settings.speechRate}
           progress={progress}
           favorites={favorites}
+          customWords={state.customWords || {}}
           onBack={backToList}
           prev={idx > 0 ? boardList[idx - 1] : null}
           next={idx < boardList.length - 1 ? boardList[idx + 1] : null}
@@ -350,6 +374,7 @@ export default function ReadingView() {
             <div><strong>{impOverall.done}<small> / {impOverall.total}</small></strong><span>已读篇数</span></div>
             <div><strong>{(impOverall.words || 0).toLocaleString()}</strong><span>已读词数</span></div>
             <div><strong>{imported.length}</strong><span>本机导入总数</span></div>
+            <div><strong>{rsum.totalMin}</strong><span>阅读分钟</span></div>
           </div>
           <div className="rd-imp-actions">
             <button type="button" className="rd-imp-btn primary" onClick={() => setImpOpen(true)}><Upload size={15} /> 导入</button>
@@ -358,7 +383,7 @@ export default function ReadingView() {
             </button>
             <label
               className="rd-autosync"
-              title={`通过 NAS/HTTP 访问时，进入本板块自动读取同目录 ${meta.syncFile}（10 分钟内最多一次，仅新增条目入库）；file:// 打开时需手动导入`}
+              title={`通过 NAS/HTTP 访问时，进入本板块自动读取同目录 ${meta.syncFile}（默认 10 分钟内最多一次，可改间隔；仅新增条目入库）；file:// 打开时需手动导入`}
             >
               <input
                 type="checkbox"
@@ -367,6 +392,19 @@ export default function ReadingView() {
               />
               <span>自动同步</span>
             </label>
+            {autoSyncOn && (
+              <select
+                className="rd-autosync-min"
+                aria-label="自动同步间隔"
+                value={autoSyncMin}
+                onChange={(e) => store.setReadingPref({ autoSyncMin: Number(e.target.value) })}
+              >
+                <option value={5}>每 5 分钟</option>
+                <option value={10}>每 10 分钟</option>
+                <option value={30}>每 30 分钟</option>
+                <option value={60}>每 60 分钟</option>
+              </select>
+            )}
             {boardImported.length > 0 && (
               <button type="button" className="rd-imp-btn danger" onClick={() => setConfirmClear(true)}><Trash2 size={15} /> 清空</button>
             )}
@@ -380,9 +418,44 @@ export default function ReadingView() {
               <input value={impQuery} onChange={(e) => setImpQuery(e.target.value)} placeholder="搜索标题、来源或摘要…" aria-label="搜索导入文章" />
               {impQuery && <button onClick={() => setImpQuery('')} aria-label="清空搜索"><X size={16} /></button>}
             </div>
+            <div className="rd-imp-filter-row">
+              <select
+                className="rd-imp-source"
+                aria-label="按来源筛选"
+                value={impSource}
+                onChange={(e) => setImpSource(e.target.value)}
+              >
+                <option value="">全部来源</option>
+                {impSources.map((s) => <option key={s} value={s}>{s}</option>)}
+              </select>
+              <div className="rd-facet-chips">
+                {[['', '全部'], ['unread', '未读'], ['done', '已读']].map(([k, label]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    className={`f-chip rd-imp-status ${impStatus === k ? 'active' : ''}`}
+                    onClick={() => setImpStatus(k)}
+                  >{label}</button>
+                ))}
+              </div>
+              <select
+                className="rd-imp-sort"
+                aria-label="导入文章排序"
+                value={impSort}
+                onChange={(e) => setImpSort(e.target.value)}
+              >
+                <option value="new">最新优先</option>
+                <option value="old">最早优先</option>
+              </select>
+              {impFiltered && (
+                <button type="button" className="f-chip rd-imp-reset" onClick={clearImpFilters}>
+                  <RotateCcw size={12} /> 清空筛选
+                </button>
+              )}
+            </div>
             <div className="rd-sort-row">
-              <span className="rd-result">{impSorted.length} 篇</span>
-              <span className="rd-sort-hint">按发布日期从新到旧 · 最多保留 60 篇</span>
+              <span className="rd-result">{impSorted.length} / {boardImported.length} 篇</span>
+              <span className="rd-sort-hint">最多保留 60 篇 · 可按来源、未读/已读筛选</span>
             </div>
           </div>
         )}
@@ -437,12 +510,18 @@ export default function ReadingView() {
           })}
           {impSorted.length === 0 && (
             <div className="empty rd-empty rd-imp-empty">
-              {impQuery ? (
-                <>没有匹配「{impQuery}」的导入文章</>
+              {boardImported.length > 0 ? (
+                <>
+                  <b>没有符合当前筛选条件的导入文章</b>
+                  <p>已导入 {boardImported.length} 篇，可调整来源、已读状态或关键词后重试。</p>
+                  <div className="rd-imp-empty-actions">
+                    <button type="button" className="rd-imp-btn" onClick={clearImpFilters}><RotateCcw size={15} /> 清空筛选</button>
+                  </div>
+                </>
               ) : (
                 <>
                   <b>还没有导入的{meta.name}文章</b>
-                  <p>支持 RSS/Atom 文件、粘贴网页或书签脚本、NAS 定时生成的 {meta.syncFile}；内容只保存在本机浏览器，可点词查义、朗读与 AI 逐句讲解。</p>
+                  <p>支持 RSS/Atom 文件、粘贴网页或书签脚本、NAS 定时生成的 {meta.syncFile}；内容只保存在本机浏览器，可点词查义、朗读、加入生词本与 AI 逐句讲解。</p>
                   <div className="rd-imp-empty-actions">
                     <button type="button" className="rd-imp-btn primary" onClick={() => setImpOpen(true)}><Upload size={15} /> 导入第一篇文章</button>
                     <button type="button" className="rd-imp-btn" onClick={() => syncBoard()}><RefreshCw size={15} /> 同步 {meta.syncFile}</button>
@@ -477,6 +556,9 @@ export default function ReadingView() {
           <div><strong>{(overall.words || 0).toLocaleString()}</strong><span>已读词数</span></div>
           <div><strong>{overall.minutes || 0}</strong><span>累计分钟</span></div>
           <div><strong>{overall.done ? Math.round((overall.done / overall.total) * 100) : 0}<small>%</small></strong><span>完成度</span></div>
+        </div>
+        <div className="rd-read-sum">
+          累计阅读 {rsum.totalMin} 分钟 · 阅读 {rsum.days} 天 · 连续 {rsum.streak} 天（独立统计，不计入背词目标）
         </div>
         {colls.length > 0 && (
           <div className="rd-colls">

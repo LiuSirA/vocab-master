@@ -3,6 +3,7 @@ dist/
 *.zip
 tools/new-items.json
 tools/nas-hub.json
+*.json.lock
 tools/__pycache__/
 tests/__pycache__/
 *.pyc

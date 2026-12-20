@@ -7,6 +7,7 @@ import {
   labelOf, lengthTier, wordKey, tokens, tokenize, wordForms, isCovered,
   articleText, calcMetrics, calcCoverage, estimateLevel, estimateMinutes,
   bankStats, collectionProgress, overallStats, filterArticles, sortArticles, splitSentences,
+  readingSummary, filterImported,
 } from '../../src/lib/reading.js'
 
 const READ = JSON.parse(fs.readFileSync(new URL('../../src/data/reading.json', import.meta.url), 'utf8'))
@@ -181,6 +182,43 @@ test('分句 splitSentences：缩写/引号/省略号不误切、保留原文', 
       assert.equal(splitSentences(p).join(' ').replace(/\s+/g, ' ').trim(), norm, `${a.id} 分句丢文本`)
     }
   }
+})
+
+test('阅读统计：按天时长、连续天数、读完篇数（含导入）', () => {
+  const now = new Date(2026, 11, 20, 12, 0, 0).getTime()
+  const r = {
+    time: { '2026-12-20': 600, '2026-12-19': 300, '2026-12-18': 120, '2026-12-16': 60, bad: 50 },
+    done: { 'aesop-fox-grapes': { done: true }, 'imp-1': { done: true }, x: {} },
+  }
+  const s = readingSummary(r, now)
+  assert.equal(s.totalSec, 1080)
+  assert.equal(s.totalMin, 18)
+  assert.equal(s.days, 4)
+  assert.equal(s.todayMin, 10)
+  assert.equal(s.weekMin, 18)
+  assert.equal(s.streak, 3)
+  assert.equal(s.doneCount, 2)
+  assert.equal(s.classicsDone, 1)
+  assert.equal(s.importedDone, 1)
+  assert.equal(readingSummary({ time: { '2026-12-19': 120 } }, now).streak, 1)
+  assert.equal(readingSummary({ time: { '2026-12-17': 120 } }, now).streak, 0)
+  assert.equal(readingSummary({}, now).totalMin, 0)
+})
+
+test('导入文章筛选与排序：来源、已读状态、关键词、最新/最早', () => {
+  const list = [
+    { id: 'a', title: 'Alpha Story', source: 'VOA', author: 'Ann', summary: 'fox', publishedDate: '2026-12-18', importedAt: 1000 },
+    { id: 'b', title: 'Beta Report', source: 'NASA', author: 'Bob', summary: 'mars', publishedDate: '2026-12-20', importedAt: 2000 },
+    { id: 'c', title: 'Gamma Note', source: 'VOA', author: 'Cid', summary: 'moon', publishedDate: '2026-12-19', importedAt: 3000 },
+  ]
+  const done = { b: { done: true } }
+  assert.deepEqual(filterImported(list, {}, done).map((a) => a.id), ['b', 'c', 'a'])
+  assert.deepEqual(filterImported(list, { sort: 'old' }, done).map((a) => a.id), ['a', 'c', 'b'])
+  assert.deepEqual(filterImported(list, { source: 'VOA' }, done).map((a) => a.id), ['c', 'a'])
+  assert.deepEqual(filterImported(list, { status: 'unread' }, done).map((a) => a.id), ['c', 'a'])
+  assert.deepEqual(filterImported(list, { status: 'done' }, done).map((a) => a.id), ['b'])
+  assert.deepEqual(filterImported(list, { query: 'MARS', source: 'NASA', status: 'done' }, done).map((a) => a.id), ['b'])
+  assert.deepEqual(filterImported(list, { query: 'zzz' }, done), [])
 })
 
 test('reading.json 数据完整性：32 篇公版名著、字段齐全、译文分段对齐', () => {

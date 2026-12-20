@@ -33,6 +33,7 @@ import hmac
 import json
 import os
 import secrets
+import signal
 import subprocess
 import sys
 import threading
@@ -41,11 +42,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 SERVICE = 'vocab-hub'
-VERSION = '1.0'
+VERSION = '1.1'
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAX_BODY = 4096
 DEFAULT_REFRESH_TIMEOUT = 12
 SECTIONS = ('news', 'science')
+AUTH_MAX_FAILS = 8       # 同一客户端 IP 在窗口内允许的令牌失败次数
+AUTH_WINDOW = 60         # 失败计数窗口（秒）
+AUTH_LOCKOUT = 60        # 超限后锁定（秒）；期间即使携带正确令牌也返回 429
 
 
 def utc_now():
@@ -106,16 +110,79 @@ class Hub(object):
     """持有词海目录、抓取配置与刷新锁，供 HTTP 处理器调用。"""
 
     def __init__(self, vocab_dir, config, fetch_script, report_path, token,
-                 job_timeout=240, refresh_timeout=DEFAULT_REFRESH_TIMEOUT):
+                 job_timeout=240, refresh_timeout=DEFAULT_REFRESH_TIMEOUT,
+                 token_source='env', token_file='', auth_max_fails=AUTH_MAX_FAILS):
         self.vocab_dir = os.path.abspath(vocab_dir)
         self.config = os.path.abspath(config)
         self.fetch_script = os.path.abspath(fetch_script)
         self.report_path = os.path.abspath(report_path)
         self.token = token
+        self.token_source = 'file' if token_source == 'file' else 'env'
+        self.token_file = os.path.abspath(token_file) if token_file else ''
         self.job_timeout = int(job_timeout)
         self.refresh_timeout = int(refresh_timeout)
         self._lock = threading.Lock()
         self._refreshing = False
+        self.auth_max_fails = max(1, int(auth_max_fails))
+        self.auth_window = AUTH_WINDOW
+        self.auth_lockout = AUTH_LOCKOUT
+        self._auth_lock = threading.Lock()
+        self._auth_fails = {}
+
+    def reload_token(self):
+        """SIGHUP/轮换：令牌来自文件时重新读取；环境变量来源不热更新。"""
+        if self.token_source != 'file' or not self.token_file:
+            return False
+        try:
+            with open(self.token_file, 'r', encoding='utf-8') as f:
+                tok = f.read().strip()
+        except OSError:
+            return False
+        if not tok or tok == self.token:
+            return False
+        self.token = tok
+        self._auth_lock.acquire()
+        try:
+            self._auth_fails.clear()
+        finally:
+            self._auth_lock.release()
+        return True
+
+    def auth_blocked(self, ip):
+        """返回剩余锁定秒数（0 表示未被限速）。"""
+        now = time.time()
+        with self._auth_lock:
+            rec = self._auth_fails.get(ip)
+            if not rec:
+                return 0
+            if rec.get('until', 0) > now:
+                return max(1, int(rec['until'] - now) + 1)
+            if rec.get('until') or now - rec.get('first', 0) > self.auth_window:
+                del self._auth_fails[ip]
+            return 0
+
+    def record_auth_fail(self, ip):
+        """登记一次令牌失败；超过阈值后进入锁定并返回锁定秒数（未超限返回 0）。"""
+        now = time.time()
+        with self._auth_lock:
+            if len(self._auth_fails) > 512:
+                for k, v in list(self._auth_fails.items()):
+                    if v.get('until', 0) <= now and now - v.get('first', 0) > self.auth_window:
+                        self._auth_fails.pop(k, None)
+            rec = self._auth_fails.get(ip)
+            if not rec or now - rec.get('first', 0) > self.auth_window:
+                rec = {'count': 0, 'first': now, 'until': 0}
+            rec['count'] += 1
+            if rec['count'] > self.auth_max_fails:
+                rec['until'] = now + self.auth_lockout
+                self._auth_fails[ip] = rec
+                return self.auth_lockout
+            self._auth_fails[ip] = rec
+            return 0
+
+    def record_auth_ok(self, ip):
+        with self._auth_lock:
+            self._auth_fails.pop(ip, None)
 
     # ---------- 只读 ----------
     @property
@@ -158,22 +225,28 @@ class Hub(object):
             'time': utc_now(),
             'vocabDir': self.vocab_dir,
             'config': os.path.basename(self.config),
+            'tokenReloadable': self.token_source == 'file',
             'refreshing': self.refreshing,
             'sections': sections,
-            'lastReport': {'generatedAt': rep.get('generatedAt'), 'newCount': rep.get('newCount', 0)},
+            'lastReport': {'generatedAt': rep.get('generatedAt'), 'newCount': rep.get('newCount', 0),
+                           'degraded': bool(rep.get('degraded'))},
         }
 
     def latest(self):
         rep = load_json(self.report_path)
         if not isinstance(rep, dict):
-            return {'version': 1, 'generatedAt': None, 'newCount': 0, 'new': [], 'groups': []}
+            return {'version': 1, 'generatedAt': None, 'newCount': 0, 'new': [],
+                    'degraded': False, 'failedFeeds': [], 'groups': []}
         new = rep.get('new') if isinstance(rep.get('new'), list) else []
         groups = rep.get('groups') if isinstance(rep.get('groups'), list) else []
+        failed = rep.get('failedFeeds') if isinstance(rep.get('failedFeeds'), list) else []
         return {
             'version': rep.get('version', 1),
             'generatedAt': rep.get('generatedAt'),
             'newCount': rep.get('newCount', len(new)),
             'new': new,
+            'degraded': bool(rep.get('degraded')),
+            'failedFeeds': failed,
             'groups': groups,
         }
 
@@ -236,18 +309,30 @@ class Hub(object):
             out = (r.stdout or '') + (r.stderr or '')
             failed = [ln[6:].strip() for ln in out.splitlines() if ln.startswith('[fail]')]
             rep = self.latest()
+            failed_feeds = rep.get('failedFeeds') or []
+            degraded = r.returncode == 3 or bool(rep.get('degraded'))
             payload = {
                 'ok': r.returncode == 0,
                 'exitCode': r.returncode,
+                'degraded': degraded,
                 'elapsedMs': int((time.time() - t0) * 1000),
                 'generatedAt': rep.get('generatedAt'),
                 'newCount': rep.get('newCount', 0),
                 'new': rep.get('new', []),
                 'groups': rep.get('groups', []),
                 'failed': failed,
+                'failedFeeds': failed_feeds,
             }
+            if r.returncode == 3:
+                payload['error'] = 'degraded'
+                payload['message'] = '全部订阅源抓取失败，已保留原有内容未改动；请检查网络或订阅源配置'
+                payload['logTail'] = out[-2000:]
+                log(f'refresh degraded rc=3 new=0 failed={len(failed_feeds)} '
+                    f'elapsed={payload["elapsedMs"]}ms')
+                return 503, payload
             if r.returncode != 0:
                 payload['error'] = 'fetch_failed'
+                payload['message'] = '抓取失败，请查看 logTail 与 failed'
                 payload['logTail'] = out[-2000:]
             log(f'refresh done rc={r.returncode} new={payload["newCount"]} failed={len(failed)} '
                 f'elapsed={payload["elapsedMs"]}ms')
@@ -302,10 +387,25 @@ class HubHandler(BaseHTTPRequestHandler):
         return hmac.compare_digest(given.encode('utf-8'), self.server.hub.token.encode('utf-8'))
 
     def _require_auth(self):
+        hub = self.server.hub
+        ip = (self.client_address[0] if self.client_address else 'unknown')
+        wait = hub.auth_blocked(ip)
+        if wait:
+            self._send(429, {'ok': False, 'error': 'too_many_attempts',
+                             'message': f'令牌验证失败次数过多，请 {wait} 秒后再试', 'retryAfter': wait},
+                       {'Retry-After': str(wait), 'WWW-Authenticate': 'Bearer'})
+            return False
         if self._authorized():
+            hub.record_auth_ok(ip)
             return True
-        self._send(401, {'ok': False, 'error': 'unauthorized', 'message': '缺少或错误的访问令牌'},
-                   {'WWW-Authenticate': 'Bearer'})
+        locked = hub.record_auth_fail(ip)
+        if locked:
+            self._send(429, {'ok': False, 'error': 'too_many_attempts',
+                             'message': f'令牌验证失败次数过多，请 {locked} 秒后再试', 'retryAfter': locked},
+                       {'Retry-After': str(locked), 'WWW-Authenticate': 'Bearer'})
+        else:
+            self._send(401, {'ok': False, 'error': 'unauthorized', 'message': '缺少或错误的访问令牌'},
+                       {'WWW-Authenticate': 'Bearer'})
         return False
 
     def _read_json_body(self, required=False):
@@ -445,21 +545,38 @@ def main(argv=None):
     report_path = resolve_report_path(config, cfg)
 
     token, token_src, created = resolve_token(args.token_file)
+    token_from_env = bool((os.environ.get('VOCAB_HUB_TOKEN') or '').strip())
     if created:
         print(f'[hub] 已生成访问令牌并保存到 {token_src}（权限 600）：{token}', flush=True)
         print('[hub] 请妥善保存该令牌，之后不再重复显示；可在 WorkBuddy 请求头里用 Authorization: Bearer <令牌>。',
               flush=True)
     hub = Hub(vocab_dir, config, fetch_script, report_path, token,
-              job_timeout=args.job_timeout, refresh_timeout=args.refresh_timeout)
+              job_timeout=args.job_timeout, refresh_timeout=args.refresh_timeout,
+              token_source=('env' if token_from_env else 'file'),
+              token_file=os.path.abspath(os.path.expanduser(args.token_file)))
     try:
         httpd = HubServer((args.host, args.port), HubHandler, hub)
     except OSError as e:
         print(f'[error] 无法监听 {args.host}:{args.port}：{e}', file=sys.stderr)
         return 1
+
+    def on_sighup(signum, frame):
+        if hub.reload_token():
+            log('收到 SIGHUP：已从令牌文件重新加载访问令牌')
+        else:
+            log('收到 SIGHUP：令牌未变化，或当前令牌来自环境变量（无法热更新）')
+
+    if hasattr(signal, 'SIGHUP'):
+        try:
+            signal.signal(signal.SIGHUP, on_sighup)
+        except Exception:
+            pass
     print(f'[hub] 词海本地服务已启动：http://{args.host}:{args.port}', flush=True)
     print(f'[hub] 词海目录：{vocab_dir}', flush=True)
     print(f'[hub] 抓取配置：{config}', flush=True)
-    print(f'[hub] 令牌来源：{token_src}', flush=True)
+    print(f'[hub] 令牌来源：{token_src}'
+          + ('（可改令牌文件后发送 SIGHUP 热轮换）' if hub.token_source == 'file' else '（环境变量；轮换需重启）'),
+          flush=True)
     if args.host not in ('127.0.0.1', 'localhost', '::1'):
         print('[hub] 提示：当前非本机监听，请放在 HTTPS 入口（Cloudflare Tunnel/Tailscale/反代）之后，'
               '不要把明文端口直接暴露公网。', flush=True)

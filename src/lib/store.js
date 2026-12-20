@@ -46,7 +46,10 @@ const DEFAULT_STATE = {
   // 阅读进度（独立于背词 FSRS，不计入每日目标/正确率）：
   // done: { [articleId]: { done: true, at } }；last: 上次阅读位置；fontSize/translation: 阅读偏好
   // imported: 本机导入的新闻/科普文章（含正文，本机保存，可单篇/全部删除）
-  reading: { done: {}, last: null, fontSize: 17, translation: true, imported: [], autoSync: true },
+  // time: { 'YYYY-MM-DD': 秒 } 阅读时长；autoSyncMin: 自动同步节流分钟数
+  reading: { done: {}, last: null, fontSize: 17, translation: true, imported: [], autoSync: true, autoSyncMin: 10, time: {} },
+  // 阅读生词本：点词时主动加入的词（词库内外均可），{ [小写词]: { w, ph, t, from, at } }
+  customWords: {},
 }
 
 const MNEMONIC_MAX = 300          // 本地保留上限（LRU 淘汰最旧）
@@ -80,7 +83,36 @@ function mergeState(parsed) {
       ? { ...parsed.mnemonics }
       : {},
     reading: mergeReading(parsed.reading),
+    customWords: cleanCustomWords(parsed.customWords),
   }
+}
+
+const CUSTOM_WORDS_MAX = 500
+const AUTO_SYNC_MIN_OPTIONS = [5, 10, 30, 60]
+
+// 校验阅读生词本（词库外的词也可收藏，仅本机保存）
+function cleanCustomWords(raw) {
+  const out = {}
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out
+  for (const [k, v] of Object.entries(raw)) {
+    if (!v || typeof v !== 'object') continue
+    const w = String(v.w || k || '').trim().slice(0, 60)
+    if (!w) continue
+    const key = w.toLowerCase()
+    const t = (Array.isArray(v.t) ? v.t : (v.t ? [v.t] : []))
+      .filter((x) => typeof x === 'string' && x.trim())
+      .slice(0, 6)
+      .map((x) => x.trim().slice(0, 200))
+    out[key] = {
+      w,
+      ph: String(v.ph || '').trim().slice(0, 80),
+      t,
+      from: String(v.from || '').trim().slice(0, 120),
+      at: Number(v.at) || 0,
+    }
+    if (Object.keys(out).length >= CUSTOM_WORDS_MAX) break
+  }
+  return out
 }
 
 // 阅读状态校验合并（容错旧备份/手工改坏的数据）
@@ -108,7 +140,17 @@ function mergeReading(raw) {
       if (imported.length >= MAX_IMPORTED) break
     }
   }
-  return { done, last, fontSize, translation: r.translation !== false, imported, autoSync: r.autoSync !== false }
+  const time = {}
+  if (r.time && typeof r.time === 'object' && !Array.isArray(r.time)) {
+    for (const [d, v] of Object.entries(r.time)) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) continue
+      const sec = Math.max(0, Math.min(86400, Math.floor(Number(v) || 0)))
+      if (sec > 0) time[d] = sec
+    }
+  }
+  const autoSyncMin = AUTO_SYNC_MIN_OPTIONS.includes(Number(r.autoSyncMin)) ? Number(r.autoSyncMin) : 10
+  return { done, last, fontSize, translation: r.translation !== false, imported,
+    autoSync: r.autoSync !== false, autoSyncMin, time }
 }
 
 // 校验单篇导入文章（容错旧备份 / 手工改坏的数据）
@@ -781,6 +823,20 @@ export const store = {
       return { ...s, reading: { ...cur, last: { id, para: p, at: Date.now() } } }
     })
   },
+  // 累计阅读时长（秒）：按本地日期计入 reading.time，独立于背词统计
+  addReadingTime(sec) {
+    const n = Math.floor(Number(sec) || 0)
+    if (n <= 0) return
+    const add = Math.max(1, Math.min(600, n))
+    const day = todayStr()
+    setState((s) => {
+      const cur = mergeReading(s.reading)
+      const prev = cur.time[day] || 0
+      const next = Math.min(86400, prev + add)
+      if (next === prev) return s
+      return { ...s, reading: { ...cur, time: { ...cur.time, [day]: next } } }
+    })
+  },
   // 导入文章（自动按原文链接/标题去重，最多保留 MAX_IMPORTED 篇）
   addReadingImported(list) {
     const items = Array.isArray(list) ? list : []
@@ -847,8 +903,45 @@ export const store = {
       }
       if (patch && patch.translation !== undefined) next.translation = !!patch.translation
       if (patch && patch.autoSync !== undefined) next.autoSync = !!patch.autoSync
+      if (patch && patch.autoSyncMin !== undefined && AUTO_SYNC_MIN_OPTIONS.includes(Number(patch.autoSyncMin))) {
+        next.autoSyncMin = Number(patch.autoSyncMin)
+      }
       return { ...s, reading: next }
     })
+  },
+  /* ---------- 阅读生词本（仅本机，含词库外词汇） ---------- */
+  addCustomWord(entry) {
+    if (!entry || !String(entry.w || '').trim()) return false
+    const w = String(entry.w).trim().slice(0, 60)
+    const key = w.toLowerCase()
+    setState((s) => {
+      const cur = s.customWords && typeof s.customWords === 'object' ? s.customWords : {}
+      if (cur[key]) return s
+      const item = {
+        w,
+        ph: String(entry.ph || '').trim().slice(0, 80),
+        t: (Array.isArray(entry.t) ? entry.t : (entry.t ? [entry.t] : []))
+          .filter((x) => typeof x === 'string' && x.trim()).slice(0, 6).map((x) => x.trim().slice(0, 200)),
+        from: String(entry.from || '').trim().slice(0, 120),
+        at: Date.now(),
+      }
+      const merged = cleanCustomWords({ ...cur, [key]: item })
+      return { ...s, customWords: merged }
+    })
+    return true
+  },
+  removeCustomWord(key) {
+    const k = String(key || '').trim().toLowerCase()
+    if (!k) return
+    setState((s) => {
+      const cur = s.customWords && typeof s.customWords === 'object' ? { ...s.customWords } : {}
+      if (!cur[k]) return s
+      delete cur[k]
+      return { ...s, customWords: cur }
+    })
+  },
+  clearCustomWords() {
+    setState((s) => (Object.keys(s.customWords || {}).length ? { ...s, customWords: {} } : s))
   },
   resetExam(exam) {
     setState((s) => {

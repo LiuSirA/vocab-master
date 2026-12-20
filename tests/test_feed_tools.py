@@ -1,12 +1,19 @@
 # 测试 NAS 抓取脚本 tools/fetch_feeds.py：本地 fixture RSS/Atom/OPML 生成同步 JSON、清洗、去重与合并
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import http.server
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover
+    fcntl = None
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -379,6 +386,83 @@ with tempfile.TemporaryDirectory() as td:
         r = run(['--config', str(cfg_dir / 'bad.json')])
         check('配置 vocabDir 不存在时明确报错（退出码 2）',
               r.returncode == 2 and 'vocabDir' in r.stderr and '不存在' in r.stderr, r.stderr.strip()[-100:])
+
+        # ==================== 稳定性：跨进程锁 / 降级退出码 / 5xx 重试 ====================
+        if fcntl is not None:
+            lock_out = td / 'locked.json'
+            lock_path = str(lock_out) + '.lock'
+            lfd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+            fcntl.flock(lfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            p = subprocess.Popen(
+                [sys.executable, str(SCRIPT), '--feed', (td / 'rss.xml').as_uri(), '--out', str(lock_out)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            try:
+                time.sleep(0.7)
+                waited = p.poll() is None and not lock_out.exists()
+                fcntl.flock(lfd, fcntl.LOCK_UN)
+            finally:
+                os.close(lfd)
+                try:
+                    p.communicate(timeout=20)
+                except Exception:
+                    p.kill()
+            check('写入持有跨进程文件锁：锁被占用时等待，释放后才落盘',
+                  waited and p.returncode == 0 and lock_out.exists(), (waited, p.returncode))
+        else:
+            print('SKIP - 跨进程文件锁（当前平台无 fcntl）')
+
+        # 全部源失败：保留旧文件、退出码 3、报告 degraded/failedFeeds
+        deg_out = td / 'degraded.json'
+        r = run(['--feed', (td / 'rss.xml').as_uri(), '--section', 'news', '--out', str(deg_out)])
+        before = deg_out.read_bytes() if deg_out.exists() else b''
+        ds = socket.socket(); ds.bind(('127.0.0.1', 0)); dead_port = ds.getsockname()[1]; ds.close()
+        deg_rep = td / 'degraded-report.json'
+        r = run(['--feed', f'http://127.0.0.1:{dead_port}/missing.xml', '--section', 'news', '--out', str(deg_out),
+                 '--timeout', '1', '--retries', '0', '--report', str(deg_rep)])
+        after = deg_out.read_bytes() if deg_out.exists() else b''
+        drep = json.loads(deg_rep.read_text(encoding='utf-8')) if deg_rep.exists() else {}
+        check('全部订阅源失败时保留旧文件并返回降级退出码 3',
+              r.returncode == 3 and before == after and '[degraded]' in r.stderr,
+              (r.returncode, r.stderr.strip().splitlines()[-1] if r.stderr.strip() else ''))
+        check('降级报告标记 degraded/failedFeeds、新增为 0、分组 code=3',
+              drep.get('degraded') is True and drep.get('newCount') == 0 and len(drep.get('failedFeeds', [])) == 1
+              and (drep.get('groups') or [{}])[0].get('code') == 3 and len((drep.get('groups') or [{}])[0].get('failedFeeds', [])) == 1,
+              {k: drep.get(k) for k in ('degraded', 'newCount', 'failedFeeds')})
+
+        # 5xx 自动重试 1 次
+        flaky_hits = []
+
+        class FlakyHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                flaky_hits.append(self.path)
+                if len(flaky_hits) == 1:
+                    self.send_response(503)
+                    self.send_header('Content-Length', '0')
+                    self.end_headers()
+                    return
+                data = RSS.encode('utf-8')
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/rss+xml; charset=utf-8')
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        flaky_srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), FlakyHandler)
+        flaky_port = flaky_srv.server_address[1]
+        threading.Thread(target=flaky_srv.serve_forever, daemon=True).start()
+        try:
+            flaky_out = td / 'flaky.json'
+            r = run(['--feed', f'http://127.0.0.1:{flaky_port}/rss.xml', '--out', str(flaky_out),
+                     '--retries', '1', '--timeout', '5'])
+            check('HTTP 503 自动重试 1 次后抓取成功',
+                  r.returncode == 0 and len(flaky_hits) == 2 and flaky_out.exists(),
+                  (r.returncode, len(flaky_hits), r.stderr.strip()[-80:]))
+        finally:
+            flaky_srv.shutdown()
     finally:
         srv.shutdown()
 

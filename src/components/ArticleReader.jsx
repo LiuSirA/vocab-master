@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ArrowLeft, BookOpen, Check, CheckCircle2, ChevronRight, Circle, Clock, Copy, FileText,
+  ArrowLeft, BookOpen, Bookmark, Check, CheckCircle2, ChevronRight, Circle, Clock, Copy, FileText,
   Languages, Minus, Plus, RefreshCw, Sparkles, Star, Volume2, X,
 } from 'lucide-react'
 import { store } from '../lib/store.js'
@@ -20,7 +20,7 @@ const GLOSSARY = READ.glossary || {}
 
 // 单篇阅读器：点词查义（全词库索引 + 阅读补充词表）、逐段朗读、参考译文、重点词、难句注解、阅读进度
 export default function ArticleReader({
-  article, stats, reading, examName, examKey, rate, progress, favorites, onBack, prev, next, onOpen,
+  article, stats, reading, examName, examKey, rate, progress, favorites, customWords = {}, onBack, prev, next, onOpen,
 }) {
   const fontSize = reading.fontSize || 17
   const isImported = article.section !== 'classics'
@@ -207,6 +207,37 @@ export default function ArticleReader({
     if (toastTimer.current) clearTimeout(toastTimer.current)
   }, [])
 
+  // 累计阅读时长（按本地日期，独立统计）：仅页面可见且停留在阅读器内时计时，约每 15 秒落盘一次
+  useEffect(() => {
+    let acc = 0
+    let last = Date.now()
+    const flush = (force) => {
+      const now = Date.now()
+      const dt = Math.floor((now - last) / 1000)
+      last = now
+      if (dt > 0) acc += dt
+      const whole = Math.floor(acc)
+      if (whole > 0 && (force ? whole >= 2 : whole >= 5)) {
+        acc -= whole
+        store.addReadingTime(whole)
+      }
+    }
+    const onVis = () => {
+      if (document.visibilityState === 'hidden') flush(true)
+      last = Date.now()
+    }
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'hidden') { last = Date.now(); return }
+      flush(false)
+    }, 15000)
+    document.addEventListener('visibilitychange', onVis)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVis)
+      if (document.visibilityState !== 'hidden') flush(true)
+    }
+  }, [article.id])
+
   // 滚动时记录当前所在段落（防抖，仅在变化时写入）
   useEffect(() => {
     let timer = null
@@ -298,6 +329,26 @@ export default function ArticleReader({
   const selWord = selected?.entry?.w || null
   const selFav = selWord ? favorites.includes(selWord) : false
   const selKnown = selWord ? !!(progress[selWord] && progress[selWord].known) : false
+  const selCustom = selected ? !!customWords[wordKey(selWord || selected.raw)] : false
+
+  function toggleCustom() {
+    if (!selected) return
+    const w = selWord || selected.raw
+    const key = wordKey(w)
+    if (customWords[key]) {
+      store.removeCustomWord(key)
+      toast(`已从生词本移出「${w}」`)
+      return
+    }
+    const t = selected.entry ? selected.entry.t : (selected.gloss?.t ? [selected.gloss.t] : [])
+    store.addCustomWord({
+      w,
+      ph: selected.entry?.ph || selected.gloss?.ph || '',
+      t,
+      from: article.title,
+    })
+    toast(`已加入生词本：${w}（可在「词库」页查看）`)
+  }
   const level = LEVEL_MAP[article.level] || { code: article.level, name: '' }
   const formName = NAME_MAP[article.form] || (article.form === 'science' ? '科普' : article.form === 'news' ? '新闻' : article.form)
   const byLine = isImported
@@ -540,19 +591,26 @@ export default function ArticleReader({
                 <div className="rd-sheet-missing">词典未收录（可能是人名、地名或古旧拼写），可结合上下文理解。</div>
               )}
             </div>
-            {selected.entry && (
-              <div className="rd-sheet-actions">
-                <button
-                  className={`rd-sheet-btn ${selFav ? 'on' : ''}`}
-                  onClick={() => store.toggleFavorite(examKey, selWord)}
-                ><Star size={15} fill={selFav ? 'currentColor' : 'none'} /> {selFav ? '已收藏' : '收藏'}</button>
-                <button
-                  className={`rd-sheet-btn ${selKnown ? 'on' : ''}`}
-                  onClick={() => (selKnown ? store.unmarkKnown(examKey, selWord) : store.markKnown(examKey, selWord))}
-                ><Check size={15} /> {selKnown ? '已标熟悉' : '标为熟悉'}</button>
-              </div>
-            )}
-            <div className="rd-sheet-hint">收藏与熟悉标记会写入当前词库「{examName}」，与背单词共用学习进度。</div>
+            <div className="rd-sheet-actions">
+              {selected.entry && (
+                <>
+                  <button
+                    className={`rd-sheet-btn ${selFav ? 'on' : ''}`}
+                    onClick={() => store.toggleFavorite(examKey, selWord)}
+                  ><Star size={15} fill={selFav ? 'currentColor' : 'none'} /> {selFav ? '已收藏' : '收藏'}</button>
+                  <button
+                    className={`rd-sheet-btn ${selKnown ? 'on' : ''}`}
+                    onClick={() => (selKnown ? store.unmarkKnown(examKey, selWord) : store.markKnown(examKey, selWord))}
+                  ><Check size={15} /> {selKnown ? '已标熟悉' : '标为熟悉'}</button>
+                </>
+              )}
+              <button
+                className={`rd-sheet-btn rd-sheet-custom ${selCustom ? 'on' : ''}`}
+                onClick={toggleCustom}
+                title={selCustom ? '点击从阅读生词本移出' : '保存到本机阅读生词本（词库外的词也可加入）'}
+              ><Bookmark size={15} fill={selCustom ? 'currentColor' : 'none'} /> {selCustom ? '已在生词本' : '加入生词本'}</button>
+            </div>
+            <div className="rd-sheet-hint">「收藏 / 标为熟悉」写入当前词库「{examName}」；「加入生词本」保存到本机阅读生词本（在「词库」页查看），词库外的词也可收藏。</div>
           </div>
         </div>
       )}

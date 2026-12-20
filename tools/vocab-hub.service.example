@@ -1,0 +1,31 @@
+# 词海 NAS 本地服务（vocab_hub.py）systemd 示例
+# 用法：
+#   sudo cp vocab-hub.service.example /etc/systemd/system/vocab-hub.service
+#   # 按实际路径/用户修改 ExecStart 与 User/ReadWritePaths
+#   # 令牌可放 /etc/vocab-hub.env（VOCAB_HUB_TOKEN=…，chmod 600）；不设置则用 ~/.vocab_hub_token 文件
+#   sudo systemctl daemon-reload && sudo systemctl enable --now vocab-hub
+#   journalctl -u vocab-hub -f          # 日志自动进 journald，无需额外 logrotate
+# 令牌轮换：改 ~/.vocab_hub_token（或令牌文件）后执行 sudo systemctl reload vocab-hub（ExecReload 发送 SIGHUP）
+[Unit]
+Description=CiHai vocab hub (local HTTP API for NAS sync)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# EnvironmentFile=-/etc/vocab-hub.env
+WorkingDirectory=/volume1/vocab-tools
+ExecStart=/usr/bin/python3 /volume1/vocab-tools/vocab_hub.py --dir /volume1/web/vocab --config /volume1/vocab-tools/feeds.planb.json --host 127.0.0.1 --port 8787
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+# 基础加固（按 NAS 实际路径/用户调整；注释掉不适用项）
+NoNewPrivileges=yes
+PrivateTmp=yes
+ReadWritePaths=/volume1/web/vocab /volume1/vocab-tools
+# User=your-nas-user
+
+[Install]
+WantedBy=multi-user.target

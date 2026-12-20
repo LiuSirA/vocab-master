@@ -23,6 +23,26 @@ export default function SettingsView() {
   const [aiForm, setAiForm] = useState(() => ({ ...AI_DEFAULT, ...(state.settings.ai || {}) }))
   const [testState, setTestState] = useState({ status: 'idle', msg: '' })
   const [cacheCount, setCacheCount] = useState(() => store.mnemonicCount())
+  const [storage, setStorage] = useState(null)
+
+  useEffect(() => {
+    let alive = true
+    try {
+      if (navigator.storage && navigator.storage.estimate) {
+        navigator.storage.estimate().then((e) => {
+          if (alive) setStorage({ usage: Number(e.usage) || 0, quota: Number(e.quota) || 0 })
+        }).catch(() => {})
+      } else {
+        let chars = 0
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i)
+          chars += (k || '').length + (localStorage.getItem(k) || '').length
+        }
+        setStorage({ usage: chars * 2, quota: 5 * 1024 * 1024, fallback: true })
+      }
+    } catch { /* ignore */ }
+    return () => { alive = false }
+  }, [])
 
   useEffect(() => {
     const load = () => setVoices(detectVoices())
@@ -405,6 +425,22 @@ export default function SettingsView() {
           所有数据仅保存在本机浏览器中。更换设备或清理浏览器数据前，请先导出备份。
           支持按账户导出、全部账户导出，导入时会自动识别备份类型。
         </p>
+        {storage && (() => {
+          const mb = (n) => (n / 1048576).toFixed(1)
+          const pct = storage.quota ? Math.min(100, Math.round((storage.usage / storage.quota) * 100)) : 0
+          return (
+            <div className={`storage-note ${pct >= 75 ? 'warn' : ''}`}>
+              <span>
+                本机已用存储约 {mb(storage.usage)} MB
+                {storage.quota ? ` / 浏览器配额约 ${mb(storage.quota)} MB（${pct}%）` : ''}
+                {storage.fallback ? '（估算）' : ''}
+              </span>
+              {pct >= 75 && (
+                <strong>存储接近上限：建议先导出备份，再删除不需要的账户、AI 缓存或导入文章。</strong>
+              )}
+            </div>
+          )
+        })()}
         <div className="data-actions">
           <button className="data-btn" onClick={exportCurrent}><Download size={17} /> 导出当前账户</button>
           <button className="data-btn" onClick={exportAll}><Download size={17} /> 导出全部账户</button>

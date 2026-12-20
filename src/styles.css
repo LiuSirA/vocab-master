@@ -1311,3 +1311,44 @@ button { cursor: pointer; border: none; background: none; color: inherit; }
 @media (max-width: 520px) {
   .rd-autosync { padding: 4px 2px; }
 }
+
+/* ===================== 阅读增强：生词本 / 导入筛选 / 阅读统计 / 存储提示 ===================== */
+.rd-autosync-min, .rd-imp-source, .rd-imp-sort { height: 30px; padding: 0 8px; border-radius: 9px; border: 1px solid var(--line); background: var(--card); color: var(--text); font-size: 11.5px; font-weight: 600; }
+.rd-read-sum { margin-top: 10px; padding-top: 9px; border-top: 1px dashed var(--line); font-size: 11px; color: var(--muted); text-align: center; }
+.rd-imp-filter-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 9px; }
+.rd-imp-filter-row .rd-facet-chips { display: flex; gap: 5px; flex-wrap: wrap; }
+.rd-imp-reset { display: inline-flex; align-items: center; gap: 4px; }
+.rd-stat-grid { grid-template-columns: repeat(3, 1fr); }
+.rd-sheet-actions { flex-wrap: wrap; }
+.storage-note { display: flex; flex-direction: column; gap: 4px; margin: 9px 0 12px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: color-mix(in srgb, var(--primary) 4%, var(--card)); font-size: 11.5px; color: var(--muted); line-height: 1.6; }
+.storage-note.warn { border-color: #fcd34d; background: #fffbeb; color: #92400e; }
+.storage-note strong { font-weight: 650; }
+.custom-word-panel { padding: 14px 15px; }
+.custom-word-list { display: flex; flex-direction: column; gap: 7px; max-height: 260px; overflow-y: auto; }
+.custom-word-item { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: color-mix(in srgb, var(--primary) 3%, var(--card)); }
+.cw-main { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.cw-head { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.cw-head strong { font-size: 14px; color: var(--text); }
+.cw-ph { font-size: 11px; color: var(--muted); }
+.cw-def { font-size: 12px; color: var(--text); line-height: 1.55; word-break: break-word; }
+.cw-from { font-size: 10.5px; color: var(--muted); }
+.cw-actions { display: flex; gap: 4px; flex-shrink: 0; }
+.cw-actions button { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--muted); }
+.cw-actions button:hover { color: var(--primary); border-color: var(--primary); }
+.cw-actions .custom-word-del:hover { color: #b91c1c; border-color: #fecaca; background: #fef2f2; }
+.cw-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: 9px; font-size: 10.5px; color: var(--muted); }
+@media (max-width: 520px) {
+  .rd-imp-filter-row { width: 100%; }
+  .rd-imp-source, .rd-imp-sort { flex: 1; min-width: 0; }
+  .rd-autosync-min { height: 28px; }
+  .rd-stat-grid { grid-template-columns: 1fr 1fr; }
+  .rd-read-sum { text-align: left; }
+}
+:root[data-theme="dark"] .rd-autosync-min,
+:root[data-theme="dark"] .rd-imp-source,
+:root[data-theme="dark"] .rd-imp-sort { background: #141d33; border-color: #2b3a5a; color: #cbd5e1; }
+:root[data-theme="dark"] .storage-note { background: rgba(99,102,241,.08); border-color: #2b3a5a; color: #94a3b8; }
+:root[data-theme="dark"] .storage-note.warn { background: rgba(245,158,11,.12); border-color: rgba(245,158,11,.4); color: #fcd34d; }
+:root[data-theme="dark"] .custom-word-item { background: rgba(99,102,241,.07); border-color: #2b3a5a; }
+:root[data-theme="dark"] .cw-actions button { background: #141d33; border-color: #2b3a5a; color: #94a3b8; }
+:root[data-theme="dark"] .cw-actions .custom-word-del:hover { background: rgba(239,68,68,.14); border-color: rgba(239,68,68,.35); color: #fca5a5; }

@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react'
-import { Search, Star, Volume2, X, Filter, Check, CheckCheck, Sparkles, FileText, BookOpen } from 'lucide-react'
+import { Search, Star, Volume2, X, Filter, Check, CheckCheck, Sparkles, FileText, BookOpen, Trash2 } from 'lucide-react'
 import { useStore, store, todayStr } from '../lib/store.js'
 import { EXAMS, useExamData, parseExchange, filterByVersion } from '../lib/data.js'
 import { mastery, isWeak } from '../lib/fsrs.js'
@@ -17,6 +17,10 @@ export default function WordbookView() {
   const { data, loading } = useExamData(examKey)
   const progress = state.progress[examKey] || {}
   const favorites = state.favorites[examKey] || []
+  const customList = useMemo(
+    () => Object.values(state.customWords || {}).sort((a, b) => (b.at || 0) - (a.at || 0)),
+    [state.customWords]
+  )
 
   const [query, setQuery] = useState('')
   const [level, setLevel] = useState(0)
@@ -90,6 +94,45 @@ export default function WordbookView() {
         </p>
         {exam.source && <p className="source-note">词库来源：{exam.source}</p>}
       </header>
+
+      {customList.length > 0 && (
+        <section className="panel custom-word-panel">
+          <div className="panel-head">
+            <div className="panel-title"><BookOpen size={17} /> 阅读生词本</div>
+            <span className="panel-hint">{customList.length} 词 · 来自阅读点词</span>
+          </div>
+          <div className="custom-word-list">
+            {customList.map((w) => {
+              const key = w.w.toLowerCase()
+              return (
+                <div className="custom-word-item" key={key}>
+                  <div className="cw-main">
+                    <div className="cw-head">
+                      <strong>{toSpelling(w.w)}</strong>
+                      {w.ph && <span className="cw-ph">/{w.ph}/</span>}
+                    </div>
+                    <div className="cw-def">{(w.t && w.t.length) ? w.t.join('；') : '（词典未收录，可结合原文理解）'}</div>
+                    {w.from && <div className="cw-from">来自《{w.from}》</div>}
+                  </div>
+                  <div className="cw-actions">
+                    <button onClick={() => speak(w.w, state.settings.speechRate)} aria-label={`朗读 ${w.w}`} title="朗读"><Volume2 size={15} /></button>
+                    <button className="custom-word-del" onClick={() => store.removeCustomWord(key)} aria-label={`移出生词本 ${w.w}`} title="移出生词本"><Trash2 size={15} /></button>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+          <div className="cw-foot">
+            <span>仅保存在本机；词库内的词仍可在下方词库中学习。</span>
+            <button
+              className="mini-btn custom-word-clear"
+              onClick={() => {
+                if (window.confirm(`清空阅读生词本中的 ${customList.length} 个词？`)) store.clearCustomWords()
+              }}
+            >清空生词本</button>
+          </div>
+        </section>
+      )}
 
       {isK12 && data?.versions?.length > 0 && (
         <div className="version-panel">

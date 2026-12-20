@@ -349,6 +349,95 @@ export function sortArticles(articles, sortKey, rateOf) {
   return list
 }
 
+// 把英文段落的句子切分（供「逐句讲解」使用）见下方 splitSentences
+
+// 阅读统计汇总：阅读时长（按天累计）、连续阅读天数、读完篇数（含导入文章，独立于背词目标）
+export function readingSummary(reading, now = Date.now()) {
+  const r = reading || {}
+  const time = r.time && typeof r.time === 'object' && !Array.isArray(r.time) ? r.time : {}
+  const done = r.done && typeof r.done === 'object' && !Array.isArray(r.done) ? r.done : {}
+  const valid = {}
+  let totalSec = 0
+  let days = 0
+  for (const [k, v] of Object.entries(time)) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(k)) continue
+    const sec = Math.max(0, Math.min(86400, Math.floor(Number(v) || 0)))
+    if (sec > 0) {
+      valid[k] = sec
+      totalSec += sec
+      days++
+    }
+  }
+  const fmt = (ms) => {
+    const d = new Date(ms)
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  }
+  const noon = (ms) => {
+    const d = new Date(ms)
+    d.setHours(12, 0, 0, 0)
+    return d.getTime()
+  }
+  const todayMs = noon(now)
+  const today = fmt(todayMs)
+  const yest = fmt(todayMs - 86400000)
+  let streak = 0
+  let cursor = valid[today] ? todayMs : (valid[yest] ? todayMs - 86400000 : 0)
+  while (cursor) {
+    if (!valid[fmt(cursor)]) break
+    streak++
+    const d = new Date(cursor)
+    d.setDate(d.getDate() - 1)
+    cursor = d.getTime()
+  }
+  let weekSec = 0
+  for (let i = 0; i < 7; i++) {
+    const d = new Date(todayMs)
+    d.setDate(d.getDate() - i)
+    weekSec += valid[fmt(d.getTime())] || 0
+  }
+  const doneIds = Object.keys(done).filter((id) => done[id] && (done[id].done || done[id] === true))
+  const importedDone = doneIds.filter((id) => id.startsWith('imp-')).length
+  return {
+    totalSec,
+    totalMin: Math.round(totalSec / 60),
+    days,
+    todayMin: Math.round((valid[today] || 0) / 60),
+    weekMin: Math.round(weekSec / 60),
+    streak,
+    doneCount: doneIds.length,
+    classicsDone: doneIds.length - importedDone,
+    importedDone,
+  }
+}
+
+// 导入文章筛选与排序（来源 / 未读·已读 / 关键词 / 最新·最早）
+export function filterImported(articles, opts = {}, doneMap = {}) {
+  const list = Array.isArray(articles) ? articles : []
+  const done = doneMap || {}
+  const q = String(opts.query || '').trim().toLowerCase()
+  const source = String(opts.source || '')
+  const status = opts.status || ''
+  const out = list.filter((a) => {
+    if (!a) return false
+    if (source && (a.source || '') !== source) return false
+    if (status === 'unread' && done[a.id]) return false
+    if (status === 'done' && !done[a.id]) return false
+    if (q) {
+      const hay = [a.title, a.source, a.author, a.summary].filter(Boolean).join(' ').toLowerCase()
+      if (!hay.includes(q)) return false
+    }
+    return true
+  })
+  const score = (a) => {
+    const d = a.publishedDate || (a.importedAt ? new Date(a.importedAt).toISOString().slice(0, 10) : '')
+    return `${d || '0000-00-00'}|${String(a.importedAt || 0).padStart(16, '0')}`
+  }
+  const sort = opts.sort || 'new'
+  if (sort === 'old') out.sort((a, b) => score(a).localeCompare(score(b)))
+  else if (sort === 'new') out.sort((a, b) => score(b).localeCompare(score(a)))
+  return out
+}
+
 // 句末缩写不切分（Mr. / Dr. / St. / etc. 等）
 const ABBREV_RE = /(?:^|[\s("'“‘])(?:mr|mrs|ms|dr|st|prof|sr|jr|rev|gen|col|capt|lt|sgt|no|vol|vs|etc|e\.g|i\.e|a\.m|p\.m|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\.$/i
 

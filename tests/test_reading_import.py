@@ -28,7 +28,8 @@ def get_state(pg):
         const r = s.reading || {};
         return {
             imported: r.imported || [], done: r.done || {}, last: r.last || null,
-            autoSync: r.autoSync, daily: s.daily || {}, streak: s.streak || {},
+            autoSync: r.autoSync, autoSyncMin: r.autoSyncMin || 10, readingTime: r.time || {},
+            customWords: s.customWords || {}, daily: s.daily || {}, streak: s.streak || {},
         };
     }""")
 
@@ -206,6 +207,20 @@ try:
         check('导入文章点词查义可用', pg.locator('.rd-sheet').count() == 1 and len(pg.locator('.rd-sheet-defs').inner_text()) > 0)
         pg.locator('.rd-sheet .modal-close').click(); pg.wait_for_timeout(200)
 
+        # 阅读生词本：词库外的补充词也可一键加入
+        pg.locator('.rd-en .rd-w').filter(has_text='famished').first.click(); pg.wait_for_timeout(300)
+        check('查词面板提供「加入生词本」按钮', pg.locator('.rd-sheet-custom').count() == 1 and '加入生词本' in pg.locator('.rd-sheet-custom').inner_text())
+        pg.locator('.rd-sheet-custom').click(); pg.wait_for_timeout(350)
+        st = get_state(pg)
+        cw = next((v for k, v in st['customWords'].items() if k.startswith('famish')), {})
+        check('加入生词本写入 customWords（按词典原形归一，含释义与来源标题）',
+              cw.get('w', '').lower().startswith('famish') and any('饥' in x for x in cw.get('t', [])) and cw.get('from') == 'VOA Test Story One', cw)
+        check('按钮切换为已在生词本', '已在生词本' in pg.locator('.rd-sheet-custom').inner_text())
+        pg.locator('.rd-sheet-custom').click(); pg.wait_for_timeout(300)
+        check('再次点击从生词本移出', not any(k.startswith('famish') for k in get_state(pg)['customWords']))
+        pg.locator('.rd-sheet-custom').click(); pg.wait_for_timeout(300)
+        pg.locator('.rd-sheet .modal-close').click(); pg.wait_for_timeout(200)
+
         # AI 讲解本地模式（标题中文名为空也不报错）
         pg.locator('.rd-tool', has_text='AI 讲解').click(); pg.wait_for_timeout(300)
         pg.locator('.rd-sent').first.click(); pg.wait_for_timeout(500)
@@ -221,6 +236,8 @@ try:
         check('导入文章可标记已读且不写每日统计', len(done_ids) == 1 and done_ids[0].startswith('imp-') and not st['daily'] and st['streak'].get('current', 0) == 0, done_ids)
         pg.locator('.rd-back').click(); pg.wait_for_timeout(450)
         check('返回列表显示已读与统计', pg.locator('.imp-card .rd-done-tag').count() == 1 and '1' in pg.locator('.rd-imp-overview').inner_text())
+        rt = get_state(pg)['readingTime']
+        check('阅读器停留时长写入 reading.time（按天累计秒）', sum(rt.values()) >= 2, rt)
 
         # 刷新后持久化
         pg.reload(wait_until='load'); pg.wait_for_timeout(1100)
@@ -233,6 +250,21 @@ try:
         pg.locator('.rd-search input').fill('Clipped'); pg.wait_for_timeout(300)
         check('导入列表搜索命中 1 篇', pg.locator('.imp-card').count() == 1 and 'Clipped Article' in pg.locator('.imp-card').inner_text())
         pg.locator('.rd-search input').fill(''); pg.wait_for_timeout(250)
+
+        # 来源 / 已读状态 / 排序筛选
+        check('导入筛选栏展示来源、状态与排序控件',
+              pg.locator('.rd-imp-source').count() == 1 and pg.locator('.rd-imp-status').count() == 3 and pg.locator('.rd-imp-sort').count() == 1)
+        pg.locator('.rd-imp-source').select_option('Example News'); pg.wait_for_timeout(300)
+        check('按来源筛选命中 1 篇', pg.locator('.imp-card').count() == 1 and 'Clipped Article' in pg.locator('.imp-card').inner_text())
+        pg.locator('.rd-imp-source').select_option(''); pg.wait_for_timeout(250)
+        pg.locator('.rd-imp-status', has_text='已读').click(); pg.wait_for_timeout(300)
+        check('按已读筛选命中 1 篇', pg.locator('.imp-card').count() == 1 and 'VOA Test Story One' in pg.locator('.imp-card').inner_text())
+        pg.locator('.rd-imp-status', has_text='未读').click(); pg.wait_for_timeout(300)
+        check('按未读筛选命中 3 篇', pg.locator('.imp-card').count() == 3)
+        pg.locator('.rd-imp-sort').select_option('old'); pg.wait_for_timeout(300)
+        check('最早优先排序把发布日期最早的排在前面', 'Clipped Article' in pg.locator('.imp-card').first.inner_text(), pg.locator('.imp-card').first.inner_text()[:60].replace('\n', ' '))
+        pg.locator('.rd-imp-reset').click(); pg.wait_for_timeout(300)
+        check('清空导入筛选恢复 4 篇', pg.locator('.imp-card').count() == 4 and pg.locator('.rd-imp-sort').input_value() == 'new')
 
         # 单篇删除
         pg.locator('.imp-card', has_text='Clipped Article').locator('.rd-imp-del').click(); pg.wait_for_timeout(300)
@@ -272,6 +304,16 @@ try:
         pg.locator('.rd-confirm-clear').click(); pg.wait_for_timeout(400)
         st = get_state(pg)
         check('清空后导入列表与已读记录清空、名著进度不受影响', pg.locator('.imp-card').count() == 0 and len(st['imported']) == 0 and not any(k.startswith('imp-') for k in st['done']))
+
+        # 词库页展示阅读生词本；统计页展示阅读统计面板
+        pg.locator('.nav-item').nth(3).click(); pg.wait_for_timeout(600)
+        check('词库页展示阅读生词本', pg.locator('.custom-word-panel').count() == 1 and 'famish' in pg.locator('.custom-word-item').first.inner_text().lower(),
+              pg.locator('.custom-word-item').first.inner_text()[:80].replace('\n', ' ') if pg.locator('.custom-word-item').count() else '')
+        pg.locator('.custom-word-del').first.click(); pg.wait_for_timeout(300)
+        check('可从词库页移出生词本', pg.locator('.custom-word-item').count() == 0 and not get_state(pg)['customWords'])
+        pg.locator('.nav-item').nth(5).click(); pg.wait_for_timeout(500)
+        check('统计页展示阅读统计面板', pg.locator('.rd-stat-panel').count() == 1 and '阅读统计' in pg.locator('.rd-stat-panel').inner_text()
+              and '读完篇数' in pg.locator('.rd-stat-panel').inner_text())
         check('全程导入流程无控制台错误', not errs, errs[:2])
         ctx.close()
 
@@ -287,6 +329,10 @@ try:
         check('HTTP 下进入英语新闻板块自动同步 news.json 新增 2 篇', '已自动同步' in toast and pg2.locator('.imp-card').count() == 2, toast[:80])
         check('自动同步卡片带来源、日期与许可标签', 'VOA Learning English' in pg2.locator('.imp-card').first.inner_text() and '公有领域' in pg2.locator('.imp-card').first.inner_text() and '2026-12-19' in pg2.locator('.imp-card').first.inner_text())
         check('自动同步开关默认开启', pg2.locator('.rd-autosync input').is_checked() and get_state(pg2)['autoSync'] is True)
+        check('自动同步间隔默认 10 分钟且可调', pg2.locator('.rd-autosync-min').input_value() == '10')
+        pg2.locator('.rd-autosync-min').select_option('30'); pg2.wait_for_timeout(350)
+        check('切换自动同步间隔写入 reading.autoSyncMin', get_state(pg2)['autoSyncMin'] == 30, get_state(pg2)['autoSyncMin'])
+        pg2.locator('.rd-autosync-min').select_option('10'); pg2.wait_for_timeout(300)
         pg2.locator('.rd-autosync input').uncheck(); pg2.wait_for_timeout(350)
         check('关闭自动同步写入本机偏好', get_state(pg2)['autoSync'] is False)
         pg2.locator('.rd-autosync input').check(); pg2.wait_for_timeout(500)

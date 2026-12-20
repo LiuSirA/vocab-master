@@ -4,6 +4,7 @@ import http.server
 import importlib.util
 import json
 import os
+import signal
 import socket
 import stat
 import subprocess
@@ -353,6 +354,101 @@ try:
             check('MCP 适配器 stdio 联调', False, f'{type(e).__name__}: {e}')
     else:
         print('SKIP - MCP 适配器联调（未安装 mcp 包）')
+
+    # ---------- 全源失败降级（退出码 3 → HTTP 503 degraded，不覆盖旧文件） ----------
+    news_before = (web / 'news.json').read_bytes() if (web / 'news.json').exists() else b''
+    dead = socket.socket(); dead.bind(('127.0.0.1', 0)); dead_port = dead.getsockname()[1]; dead.close()
+    plan['outputs'][0]['feeds'] = [
+        {'url': f'http://127.0.0.1:{dead_port}/dead.xml', 'source': 'Dead Feed', 'license': 'personal', 'limit': 2},
+    ]
+    cfg_path.write_text(json.dumps(plan, ensure_ascii=False), encoding='utf-8')
+    s, h, j = req('POST', '/api/v1/refresh', timeout=40)
+    news_after = (web / 'news.json').read_bytes() if (web / 'news.json').exists() else b''
+    check('全部源失败：refresh 返回 503 degraded、保留旧 news.json',
+          s == 503 and j.get('ok') is False and j.get('degraded') is True and j.get('error') == 'degraded'
+          and news_before == news_after and len(news_after) > 0,
+          (s, j.get('error'), j.get('degraded')))
+    check('降级响应包含 failedFeeds 与 failed 列表且无新增',
+          j.get('newCount') == 0 and j.get('new') == [] and len(j.get('failedFeeds', [])) == 1
+          and len(j.get('failed', [])) == 1,
+          (j.get('newCount'), j.get('failedFeeds')))
+    s, h, j = req('GET', '/api/v1/latest')
+    check('latest 反映降级标记与 failedFeeds',
+          s == 200 and j.get('degraded') is True and len(j.get('failedFeeds', [])) == 1 and j.get('newCount') == 0,
+          {k: j.get(k) for k in ('degraded', 'newCount', 'failedFeeds')})
+
+    # ---------- 令牌热轮换（令牌文件 + SIGHUP） ----------
+    rot_dir = td / 'rotate'
+    rot_web = rot_dir / 'web'
+    rot_web.mkdir(parents=True)
+    rot_token_file = rot_dir / 'token'
+    rot_token_file.write_text('old-rotate-token\n', encoding='utf-8')
+    rot_cfg = rot_dir / 'feeds.json'
+    rot_cfg.write_text(json.dumps({'vocabDir': str(rot_web), 'outputs': [
+        {'out': 'news.json', 'section': 'news', 'merge': True,
+         'feeds': [{'url': f'http://127.0.0.1:{feed_port}/rss.xml', 'source': 'VOA Learning English'}]}]},
+        ensure_ascii=False), encoding='utf-8')
+    rot_port = free_port()
+    rot_env = dict(os.environ)
+    rot_env.pop('VOCAB_HUB_TOKEN', None)
+    rot_env.pop('VOCAB_HUB_TOKEN_FILE', None)
+    rot_proc = subprocess.Popen(
+        [sys.executable, str(HUB), '--dir', str(rot_web), '--config', str(rot_cfg),
+         '--fetch-script', str(FETCH), '--host', '127.0.0.1', '--port', str(rot_port),
+         '--token-file', str(rot_token_file)],
+        env=rot_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+
+    def rot_req(token):
+        r = urllib.request.Request(f'http://127.0.0.1:{rot_port}/api/v1/status')
+        if token is not None:
+            r.add_header('Authorization', 'Bearer ' + token)
+        try:
+            with urllib.request.urlopen(r, timeout=5) as resp:
+                return resp.status
+        except urllib.error.HTTPError as e:
+            return e.code
+
+    try:
+        rot_up = False
+        for _ in range(80):
+            try:
+                urllib.request.urlopen(f'http://127.0.0.1:{rot_port}/health', timeout=1)
+                rot_up = True
+                break
+            except Exception:
+                time.sleep(0.1)
+        check('令牌文件启动的第二个实例可用旧令牌访问（tokenReloadable=true）',
+              rot_up and rot_req('old-rotate-token') == 200 and rot_req('wrong') == 401)
+        rot_token_file.write_text('new-rotate-token\n', encoding='utf-8')
+        rot_proc.send_signal(signal.SIGHUP)
+        switched = False
+        for _ in range(30):
+            if rot_req('new-rotate-token') == 200 and rot_req('old-rotate-token') == 401:
+                switched = True
+                break
+            time.sleep(0.1)
+        check('修改令牌文件并 SIGHUP 后：新令牌生效、旧令牌 401',
+              switched, (rot_req('new-rotate-token'), rot_req('old-rotate-token')))
+    finally:
+        rot_proc.terminate()
+        try:
+            rot_proc.wait(timeout=3)
+        except Exception:
+            rot_proc.kill()
+
+    # ---------- 鉴权失败限速（放在末尾，避免影响其它请求） ----------
+    statuses = []
+    for i in range(12):
+        s_bad, h_bad, j_bad = req('GET', '/api/v1/status', token=f'bad-{i}')
+        statuses.append(s_bad)
+        if s_bad == 429:
+            break
+    s_lock, h_lock, j_lock = req('GET', '/api/v1/status')
+    check('连续令牌失败超过阈值返回 429 与 Retry-After，锁定期间正确令牌也被限速',
+          statuses.count(401) == 8 and statuses[-1] == 429 and s_lock == 429
+          and j_lock.get('error') == 'too_many_attempts' and int(h_lock.get('Retry-After') or 0) > 0,
+          (statuses, s_lock, h_lock.get('Retry-After')))
 
 finally:
     proc.terminate()

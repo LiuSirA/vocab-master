@@ -40,6 +40,8 @@
 配图可能来自 AP/Reuters 等第三方，不在本脚本抓取范围内。其它来源请遵守各自许可，输出仅供个人学习。
 """
 import argparse
+import concurrent.futures
+import contextlib
 import datetime
 import email.utils
 import hashlib
@@ -54,6 +56,14 @@ import urllib.request
 from html.parser import HTMLParser
 from urllib.parse import urlparse, urlunparse
 import xml.etree.ElementTree as ET
+
+try:
+    import fcntl  # POSIX 跨进程文件锁；Windows 下降级为无锁
+except ImportError:  # pragma: no cover
+    fcntl = None
+
+DEFAULT_WORKERS = 4
+DEFAULT_RETRIES = 1
 
 VOA_FEEDS = [
     ('VOA Learning English · Everyday Grammar', 'https://learningenglish.voanews.com/podcast/?zoneId=4456'),
@@ -401,14 +411,74 @@ def fetch_text(url, timeout=20, headers=None):
             charset = resp.headers.get_content_charset() or 'utf-8'
     except urllib.error.HTTPError as e:
         if e.code in (401, 403):
-            raise ValueError(f'HTTP {e.code}（需要登录态或凭据已失效，请更新订阅源 / 请求头）') from None
-        raise ValueError(f'HTTP {e.code}') from None
+            raise FetchError(f'HTTP {e.code}（需要登录态或凭据已失效，请更新订阅源 / 请求头）') from None
+        raise FetchError(f'HTTP {e.code}', retryable=(e.code >= 500 or e.code == 429)) from None
     except urllib.error.URLError as e:
-        raise ValueError(f'网络错误：{e.reason}') from None
+        reason = getattr(e, 'reason', e)
+        if isinstance(reason, TimeoutError) or 'timed out' in str(reason).lower():
+            raise FetchError('网络错误：请求超时', retryable=True) from None
+        raise FetchError(f'网络错误：{reason}', retryable=True) from None
+    except TimeoutError:
+        raise FetchError('网络错误：请求超时', retryable=True) from None
     try:
         return data.decode(charset, errors='replace')
     except LookupError:
         return data.decode('utf-8', errors='replace')
+
+
+class FetchError(ValueError):
+    """抓取失败；retryable=True 表示 5xx/429/网络超时等可重试错误。"""
+
+    def __init__(self, message, retryable=False):
+        super().__init__(message)
+        self.retryable = bool(retryable)
+
+
+def fetch_text_retry(url, timeout=20, headers=None, retries=DEFAULT_RETRIES):
+    """网络错误/5xx/429 时按 retries 重试（默认 1 次）；4xx 与解析错误不重试。"""
+    attempts = 1 + max(0, int(retries or 0))
+    last = None
+    for i in range(attempts):
+        try:
+            return fetch_text(url, timeout=timeout, headers=headers)
+        except FetchError as e:
+            last = e
+            if not e.retryable or i >= attempts - 1:
+                raise
+            time.sleep(0.4 * (i + 1))
+    raise last  # pragma: no cover
+
+
+@contextlib.contextmanager
+def file_lock(path, timeout=30):
+    """跨进程独占文件锁（<out>.lock）：防止 cron 与本地服务并发刷新时丢更新。"""
+    if fcntl is None:
+        yield
+        return
+    parent = os.path.dirname(os.path.abspath(path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    locked = False
+    try:
+        deadline = time.time() + max(1, float(timeout or 30))
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+                break
+            except OSError:
+                if time.time() >= deadline:
+                    raise TimeoutError(f'等待文件锁超时（{timeout} 秒）：{path}') from None
+                time.sleep(0.05)
+        yield
+    finally:
+        if locked:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+        os.close(fd)
 
 
 def clean_headers(raw, label=''):
@@ -605,17 +675,24 @@ def report_item(article):
 
 def group_result(code, out_path, section, **kw):
     res = {'code': code, 'out': out_path, 'section': section, 'fetched': 0, 'new': 0,
-           'total': 0, 'feedsOk': 0, 'feedsFail': 0, 'newItems': []}
+           'total': 0, 'feedsOk': 0, 'feedsFail': 0, 'degraded': False,
+           'failedFeeds': [], 'newItems': []}
     res.update(kw)
     return res
 
 
 def write_report(path, new_items, groups, generated_at):
+    failed_all = []
+    for g in groups:
+        for f in (g.get('failedFeeds') or []):
+            failed_all.append(f)
     payload = {
         'version': 1,
         'generatedAt': generated_at,
         'newCount': len(new_items),
         'new': new_items,
+        'degraded': any(g.get('degraded') for g in groups),
+        'failedFeeds': failed_all,
         'groups': groups,
     }
     parent = os.path.dirname(os.path.abspath(path))
@@ -634,7 +711,8 @@ def maybe_write_report(report_path, results, dry_run=False):
     new_items = []
     for res in results:
         new_items.extend(res.get('newItems') or [])
-    stats = [{k: res.get(k) for k in ('out', 'section', 'code', 'fetched', 'new', 'total', 'feedsOk', 'feedsFail')}
+    stats = [{k: res.get(k) for k in ('out', 'section', 'code', 'fetched', 'new', 'total',
+                                      'feedsOk', 'feedsFail', 'degraded', 'failedFeeds')}
              for res in results]
     now_iso = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
     try:
@@ -645,8 +723,34 @@ def maybe_write_report(report_path, results, dry_run=False):
         return 1
 
 
+def fetch_feed_articles(feed, group, opts, section, default_limit, timeout, now_iso, retries):
+    """抓取并解析单个订阅源；返回结果字典（不抛异常，便于并发执行）。"""
+    label, url = feed.get('label') or '', feed.get('url') or ''
+    try:
+        xml_text = fetch_text_retry(url, timeout=timeout, headers=feed.get('headers'), retries=retries)
+        limit = int(feed.get('limit') or default_limit)
+        info, items = parse_feed_text(xml_text, limit=max(1, limit))
+        lic = feed.get('license') or group.get('license') or opts.get('license') or guess_license(url, info, label)
+        src_override = feed.get('source') or group.get('source') or opts.get('source')
+        if src_override:
+            src_default = src_override
+        elif guess_license(url, info, label) == 'public-domain' and 'voa' in (url + ' ' + label + ' ' + (info.get('title') or '')).lower() and not info.get('title'):
+            src_default = 'VOA Learning English'
+        else:
+            src_default = info.get('title') or label or urlparse(url).netloc or '未标注来源'
+        articles = []
+        for it in items:
+            art = make_article(it, section, lic, src_default, now_iso)
+            if art:
+                articles.append(art)
+        return {'ok': True, 'label': label, 'url': url, 'feed_title': info.get('title') or label or url,
+                'articles': articles, 'error': ''}
+    except Exception as e:
+        return {'ok': False, 'label': label, 'url': url, 'error': str(e)}
+
+
 def run_group(group, opts, base_dir=''):
-    """抓取一个输出组并写入 JSON，返回结果字典（code 0 成功，1 失败，2 配置错误）。"""
+    """抓取一个输出组并写入 JSON，返回结果字典（code 0 成功，1 失败，2 配置错误，3 全部源失败降级）。"""
     section = group.get('section', 'news')
     if section not in ('news', 'science'):
         section = 'news'
@@ -657,6 +761,9 @@ def run_group(group, opts, base_dir=''):
     default_limit = int(group.get('limit') or opts.get('limit') or 8)
     timeout = int(opts.get('timeout') or 20)
     dry_run = bool(opts.get('dry_run'))
+    workers = max(1, min(8, int(group.get('workers') or opts.get('workers') or DEFAULT_WORKERS)))
+    raw_retries = group.get('retries') if group.get('retries') is not None else opts.get('retries')
+    retries = max(0, min(5, int(raw_retries if raw_retries is not None else DEFAULT_RETRIES)))
 
     feeds = collect_group_feeds(group, base_dir)
     if not feeds:
@@ -664,67 +771,83 @@ def run_group(group, opts, base_dir=''):
         return group_result(2, out_path, section)
 
     now_iso = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-    existing, old_meta = load_existing(out_path) if merge else ([], None)
+    if workers > 1 and len(feeds) > 1:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(workers, len(feeds))) as ex:
+            fetched = list(ex.map(
+                lambda f: fetch_feed_articles(f, group, opts, section, default_limit, timeout, now_iso, retries),
+                feeds,
+            ))
+    else:
+        fetched = [fetch_feed_articles(f, group, opts, section, default_limit, timeout, now_iso, retries)
+                   for f in feeds]
+
     incoming = []
     ok_feeds = 0
     fail_feeds = 0
-    for f in feeds:
-        label, url = f.get('label') or '', f.get('url') or ''
-        try:
-            xml_text = fetch_text(url, timeout=timeout, headers=f.get('headers'))
-            limit = int(f.get('limit') or default_limit)
-            info, items = parse_feed_text(xml_text, limit=max(1, limit))
-            lic = f.get('license') or group.get('license') or opts.get('license') or guess_license(url, info, label)
-            src_override = f.get('source') or group.get('source') or opts.get('source')
-            if src_override:
-                src_default = src_override
-            elif guess_license(url, info, label) == 'public-domain' and 'voa' in (url + ' ' + label + ' ' + (info.get('title') or '')).lower() and not info.get('title'):
-                src_default = 'VOA Learning English'
-            else:
-                src_default = info.get('title') or label or urlparse(url).netloc or '未标注来源'
-            count = 0
-            for it in items:
-                art = make_article(it, section, lic, src_default, now_iso)
-                if art:
-                    incoming.append(art)
-                    count += 1
+    failed_feeds = []
+    for r in fetched:
+        if r.get('ok'):
             ok_feeds += 1
-            print(f'[ok] {info.get("title") or label or url}：{count} 篇（来源 {url}）')
-        except Exception as e:
+            incoming.extend(r.get('articles') or [])
+            print(f'[ok] {r.get("feed_title") or r.get("label") or r.get("url")}：{len(r.get("articles") or [])} 篇（来源 {r.get("url")}）')
+        else:
             fail_feeds += 1
-            print(f'[fail] {label or url}：{e}', file=sys.stderr)
+            failed_feeds.append({'label': r.get('label') or r.get('url') or '', 'url': r.get('url') or '',
+                                 'error': r.get('error') or '抓取失败'})
+            print(f'[fail] {r.get("label") or r.get("url")}：{r.get("error")}', file=sys.stderr)
 
-    if not incoming and not existing:
-        print(f'[error] {out_path}：没有抓取到任何文章，未生成文件。', file=sys.stderr)
-        return group_result(1, out_path, section, feedsOk=ok_feeds, feedsFail=fail_feeds)
+    def finalize():
+        existing_prev, old_meta = load_existing(out_path)
+        existing = existing_prev if merge else []
+        if not incoming and not existing_prev:
+            print(f'[error] {out_path}：没有抓取到任何文章，未生成文件。', file=sys.stderr)
+            return group_result(1, out_path, section, feedsOk=ok_feeds, feedsFail=fail_feeds,
+                                failedFeeds=failed_feeds)
+        # 所有订阅源都失败且已有旧文件：不覆盖旧内容，标记 degraded（退出码 3）
+        if ok_feeds == 0 and fail_feeds > 0:
+            print(f'[degraded] {out_path}：全部 {fail_feeds} 个订阅源抓取失败，保留原有 {len(existing_prev)} 篇未改动',
+                  file=sys.stderr)
+            return group_result(3, out_path, section, fetched=0, new=0, total=len(existing_prev),
+                                feedsOk=0, feedsFail=fail_feeds, degraded=True, failedFeeds=failed_feeds)
 
-    merged = merge_articles(existing, incoming, max_items=max(1, max_items))
-    existing_keys = {dedup_key(a) for a in existing}
-    new_articles = [a for a in merged if dedup_key(a) not in existing_keys]
-    new_items = [report_item(a) for a in new_articles]
-    lics = {a.get('license') for a in merged if a.get('license')}
-    payload_license = next(iter(lics)) if len(lics) == 1 else 'unknown'
-    srcs = {a.get('source') for a in merged if a.get('source')}
-    payload = {
-        'version': 1,
-        'generatedAt': now_iso,
-        'section': section,
-        'license': payload_license,
-        'source': (next(iter(srcs)) if len(srcs) == 1 else ((old_meta or {}).get('source') or '多个来源')),
-        'articles': merged,
-        'stats': {'feedsOk': ok_feeds, 'feedsFail': fail_feeds, 'fetched': len(incoming), 'total': len(merged)},
-    }
-    res = group_result(0, out_path, section, fetched=len(incoming), new=len(new_articles),
-                       total=len(merged), feedsOk=ok_feeds, feedsFail=fail_feeds, newItems=new_items)
-    if dry_run:
-        print(f'[dry-run] {out_path}：抓取到 {len(incoming)} 篇，新增 {len(new_articles)} 篇，合并后共 {len(merged)} 篇（不写文件）')
+        merged = merge_articles(existing, incoming, max_items=max(1, max_items))
+        existing_keys = {dedup_key(a) for a in existing}
+        new_articles = [a for a in merged if dedup_key(a) not in existing_keys]
+        new_items = [report_item(a) for a in new_articles]
+        lics = {a.get('license') for a in merged if a.get('license')}
+        payload_license = next(iter(lics)) if len(lics) == 1 else 'unknown'
+        srcs = {a.get('source') for a in merged if a.get('source')}
+        payload = {
+            'version': 1,
+            'generatedAt': now_iso,
+            'section': section,
+            'license': payload_license,
+            'source': (next(iter(srcs)) if len(srcs) == 1 else ((old_meta or {}).get('source') or '多个来源')),
+            'articles': merged,
+            'stats': {'feedsOk': ok_feeds, 'feedsFail': fail_feeds, 'fetched': len(incoming), 'total': len(merged)},
+        }
+        res = group_result(0, out_path, section, fetched=len(incoming), new=len(new_articles),
+                           total=len(merged), feedsOk=ok_feeds, feedsFail=fail_feeds,
+                           failedFeeds=failed_feeds, newItems=new_items)
+        if dry_run:
+            print(f'[dry-run] {out_path}：抓取到 {len(incoming)} 篇，新增 {len(new_articles)} 篇，合并后共 {len(merged)} 篇（不写文件）')
+            return res
+        tmp = out_path + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(payload, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, out_path)
+        print(f'[done] 写入 {out_path}：抓取 {len(incoming)} 篇，新增 {len(new_articles)} 篇，合并后 {len(merged)} 篇（成功源 {ok_feeds}，失败源 {fail_feeds}）')
         return res
-    tmp = out_path + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as f:
-        json.dump(payload, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, out_path)
-    print(f'[done] 写入 {out_path}：抓取 {len(incoming)} 篇，新增 {len(new_articles)} 篇，合并后 {len(merged)} 篇（成功源 {ok_feeds}，失败源 {fail_feeds}）')
-    return res
+
+    if dry_run:
+        return finalize()
+    try:
+        with file_lock(out_path + '.lock', timeout=int(opts.get('lock_timeout') or 30)):
+            return finalize()
+    except TimeoutError as e:
+        print(f'[error] {out_path}：{e}', file=sys.stderr)
+        return group_result(1, out_path, section, feedsOk=ok_feeds, feedsFail=fail_feeds,
+                            failedFeeds=failed_feeds)
 
 
 def main(argv=None):
@@ -740,6 +863,8 @@ def main(argv=None):
     ap.add_argument('--limit', type=int, default=8, help='每个订阅源最多抓取篇数（默认 8）')
     ap.add_argument('--max', type=int, default=60, help='输出文件最多保留篇数（默认 60）')
     ap.add_argument('--timeout', type=int, default=20, help='单个请求超时秒数（默认 20）')
+    ap.add_argument('--workers', type=int, default=DEFAULT_WORKERS, help='并发抓取订阅源数量（默认 4，1 为串行）')
+    ap.add_argument('--retries', type=int, default=DEFAULT_RETRIES, help='网络错误/5xx 重试次数（默认 1，0 为不重试）')
     ap.add_argument('--license', default='', help='许可标记：public-domain / cc / personal / unknown（默认自动判断）')
     ap.add_argument('--source', default='', help='覆盖来源名称（默认使用订阅源标题）')
     ap.add_argument('--merge', action='store_true', help='与已有输出文件合并（按原文链接/标题去重）')
@@ -749,6 +874,7 @@ def main(argv=None):
     opts = {
         'dry_run': args.dry_run, 'timeout': args.timeout, 'limit': args.limit,
         'max': args.max, 'license': args.license, 'source': args.source, 'merge': args.merge,
+        'workers': args.workers, 'retries': args.retries,
     }
 
     cli_vocab = ''
