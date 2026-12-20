@@ -1,0 +1,67 @@
+{
+  "_说明": "方案 B：WorkBuddy 定时任务 + 词海自动同步。vocabDir 相对本配置文件所在目录（../dist 即词海 Web 目录，index.html 所在处；若把本配置放到 NAS Web 根目录与 index.html 同层，改成 \".\"）；out 相对 vocabDir；report 相对本配置文件目录，记录本次新增条目供简报使用。VOA 在部分云环境不可达时会自动跳过，不影响其它源；ScienceDaily/NPR/Sky News 仅个人学习（personal）。",
+  "vocabDir": "../dist",
+  "report": "new-items.json",
+  "outputs": [
+    {
+      "out": "news.json",
+      "section": "news",
+      "merge": true,
+      "max": 60,
+      "feeds": [
+        {
+          "url": "https://learningenglish.voanews.com/podcast/?zoneId=4456",
+          "title": "VOA Learning English · Everyday Grammar",
+          "source": "VOA Learning English",
+          "license": "public-domain",
+          "limit": 6
+        },
+        {
+          "url": "https://learningenglish.voanews.com/podcast/?zoneId=5535",
+          "title": "VOA Learning English · Ask a Teacher",
+          "source": "VOA Learning English",
+          "license": "public-domain",
+          "limit": 6
+        },
+        {
+          "url": "https://feeds.npr.org/1001/rss.xml",
+          "source": "NPR News",
+          "license": "personal",
+          "limit": 5
+        },
+        {
+          "url": "https://feeds.skynews.com/feeds/rss/world.xml",
+          "source": "Sky News",
+          "license": "personal",
+          "limit": 4
+        }
+      ]
+    },
+    {
+      "out": "science.json",
+      "section": "science",
+      "merge": true,
+      "max": 60,
+      "feeds": [
+        {
+          "url": "https://www.nasa.gov/feed/",
+          "source": "NASA",
+          "license": "public-domain",
+          "limit": 6
+        },
+        {
+          "url": "https://www.jpl.nasa.gov/feeds/news/",
+          "source": "NASA Jet Propulsion Laboratory",
+          "license": "public-domain",
+          "limit": 6
+        },
+        {
+          "url": "https://www.sciencedaily.com/rss/all.xml",
+          "source": "ScienceDaily",
+          "license": "personal",
+          "limit": 6
+        }
+      ]
+    }
+  ]
+}

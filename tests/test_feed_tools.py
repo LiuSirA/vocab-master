@@ -122,11 +122,25 @@ COMMERCIAL = '''<?xml version="1.0" encoding="UTF-8"?>
   </item>
 </channel></rss>'''
 
+# 模拟真实源（如 science.nasa.gov/feed/）常见的不合规 XML：标签内属性之间缺少空格 + 控制字符 + CDATA 内裸 &
+MALFORMED = '''<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"
+\txmlns:content="http://purl.org/rss/1.0/modules/content/"
+\txmlns:atom="http://www.w3.org/2005/Atom"xmlns:dc="http://purl.org/dc/elements/1.1/">
+<channel><title>Malformed Feed</title><link>https://example.com</link>
+  <item>
+    <title>Repaired Story</title>
+    <link>https://example.com/repaired</link>
+    <pubDate>Sun, 20 Dec 2026 08:00:00 GMT</pubDate>
+    <description><![CDATA[<p>Body with A & B inside CDATA kept as text and enough English words for reading.</p>]]></description>
+  </item>
+</channel></rss>'''
+
 with tempfile.TemporaryDirectory() as td:
     td = Path(td)
     (td / 'rss.xml').write_text(RSS, encoding='utf-8')
     (td / 'atom.xml').write_text(ATOM, encoding='utf-8')
     (td / 'commercial.xml').write_text(COMMERCIAL, encoding='utf-8')
+    (td / 'malformed.xml').write_text(MALFORMED, encoding='utf-8')
 
     srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), lambda *a, **k: Quiet(*a, directory=str(td), **k))
     port = srv.server_address[1]
@@ -273,6 +287,98 @@ with tempfile.TemporaryDirectory() as td:
         finally:
             auth_srv.shutdown()
             target_srv.shutdown()
+
+        # ==================== 方案 B：XML 容错 / --vocab-dir / 新增报告 ====================
+        r = run(['--feed', (td / 'malformed.xml').as_uri(), '--section', 'science', '--out', str(td / 'repaired.json')])
+        rep = json.loads((td / 'repaired.json').read_text(encoding='utf-8')) if (td / 'repaired.json').exists() else {}
+        rep_a = (rep.get('articles') or [{}])[0]
+        check('属性缺空格/控制字符/裸 & 的不合规 XML 可容错解析',
+              r.returncode == 0 and rep_a.get('title') == 'Repaired Story' and 'A & B' in ' '.join(rep_a.get('body', [])),
+              (r.stdout + r.stderr).strip()[-120:])
+        check('容错修复不改动 CDATA 文本', len(rep.get('articles') or []) == 1 and 'A & B inside CDATA kept' in ' '.join(rep_a.get('body', [])),
+              rep_a.get('body'))
+
+        # --vocab-dir：相对 out 直接写进词海目录
+        web = td / 'web'
+        web.mkdir()
+        r = run(['--feed', (td / 'rss.xml').as_uri(), '--section', 'news', '--out', 'news.json',
+                 '--vocab-dir', str(web), '--merge'])
+        pv = json.loads((web / 'news.json').read_text(encoding='utf-8')) if (web / 'news.json').exists() else {}
+        check('--vocab-dir 把相对 out 写入词海目录',
+              r.returncode == 0 and len(pv.get('articles', [])) == 2,
+              (r.stdout + r.stderr).strip()[-100:])
+        check('--vocab-dir 输出位置出现在日志中', str(web / 'news.json') in r.stdout, r.stdout.strip()[-100:])
+        r = run(['--feed', (td / 'rss.xml').as_uri(), '--out', 'news.json', '--vocab-dir', str(td / 'no-such-web')])
+        check('--vocab-dir 不存在时明确报错（退出码 2）',
+              r.returncode == 2 and '词海目录不存在' in r.stderr, r.stderr.strip()[-80:])
+
+        # 配置 vocabDir（相对配置文件目录）+ report（本次新增条目）
+        cfg_dir = td / 'cfg'
+        cfg_dir.mkdir()
+        planb_cfg = {
+            'vocabDir': '../web',
+            'report': 'new-items.json',
+            'outputs': [
+                {'out': 'planb_news.json', 'section': 'news', 'merge': True,
+                 'feeds': [{'url': (td / 'rss.xml').as_uri(), 'license': 'public-domain', 'limit': 5}]},
+                {'out': 'planb_science.json', 'section': 'science', 'merge': True,
+                 'feeds': [{'url': (td / 'atom.xml').as_uri(), 'limit': 5}]},
+            ],
+        }
+        (cfg_dir / 'feeds.json').write_text(json.dumps(planb_cfg, ensure_ascii=False), encoding='utf-8')
+        r = run(['--config', str(cfg_dir / 'feeds.json')])
+        report_path = cfg_dir / 'new-items.json'
+        report = json.loads(report_path.read_text(encoding='utf-8')) if report_path.exists() else {}
+        check('配置 vocabDir 相对配置文件解析并写入词海目录',
+              r.returncode == 0 and (web / 'planb_news.json').exists() and (web / 'planb_science.json').exists(),
+              (r.stdout + r.stderr).strip()[-120:])
+        check('report 记录本次新增条目与分组统计',
+              report.get('newCount') == 3 and len(report.get('new', [])) == 3
+              and [g.get('new') for g in report.get('groups', [])] == [2, 1],
+              {k: report.get(k) for k in ('newCount', 'groups')})
+        n0 = next((x for x in report.get('new', []) if x.get('title') == 'Test Story One'), {})
+        check('report 条目包含标题/来源/链接/摘要/许可/板块',
+              n0.get('section') == 'news' and n0.get('source') == 'VOA Learning English'
+              and n0.get('url', '').endswith('/100.html') and n0.get('license') == 'public-domain'
+              and 'First paragraph' in n0.get('summary', '') and bool(n0.get('published')),
+              n0)
+
+        # 第二次运行：无新增 → report 空列表，文章不重复
+        r = run(['--config', str(cfg_dir / 'feeds.json')])
+        report2 = json.loads(report_path.read_text(encoding='utf-8'))
+        pn = json.loads((web / 'planb_news.json').read_text(encoding='utf-8'))
+        check('重复运行无新增：report.new 为空且 newCount=0',
+              r.returncode == 0 and report2.get('newCount') == 0 and report2.get('new') == []
+              and all(g.get('new') == 0 for g in report2.get('groups', [])),
+              (report2.get('newCount'), report2.get('groups')))
+        check('重复运行文章数量不变（去重）', len(pn.get('articles', [])) == 2, len(pn.get('articles', [])))
+
+        # 新增一个订阅源：report 只列出新增的那 1 篇
+        planb_cfg['outputs'][0]['feeds'].append({'url': f'http://127.0.0.1:{port}/commercial.xml', 'license': 'personal', 'source': 'Daily Example', 'limit': 5})
+        (cfg_dir / 'feeds.json').write_text(json.dumps(planb_cfg, ensure_ascii=False), encoding='utf-8')
+        r = run(['--config', str(cfg_dir / 'feeds.json')])
+        report3 = json.loads(report_path.read_text(encoding='utf-8'))
+        pn3 = json.loads((web / 'planb_news.json').read_text(encoding='utf-8'))
+        check('再次运行只报告新增的 1 篇', report3.get('newCount') == 1 and [x.get('title') for x in report3.get('new', [])] == ['Commercial Story'],
+              [x.get('title') for x in report3.get('new', [])])
+        check('新增条目合并进词海 JSON 且保留来源/许可',
+              len(pn3.get('articles', [])) == 3 and any(a.get('title') == 'Commercial Story' and a.get('license') == 'personal' and a.get('source') == 'Daily Example' for a in pn3['articles']),
+              [(a.get('title'), a.get('license')) for a in pn3.get('articles', [])])
+
+        # CLI --report（无配置）+ dry-run 不写报告
+        cli_report = td / 'cli-report.json'
+        r = run(['--feed', (td / 'rss.xml').as_uri(), '--vocab-dir', str(web), '--out', 'cli_news.json', '--merge', '--report', str(cli_report)])
+        cr = json.loads(cli_report.read_text(encoding='utf-8')) if cli_report.exists() else {}
+        check('命令行 --report 写出新增条目', r.returncode == 0 and cr.get('newCount') == 2 and cr.get('groups', [{}])[0].get('out') == str(web / 'cli_news.json'),
+              (cr.get('newCount'), cr.get('groups')))
+        dry_report = td / 'dry-report.json'
+        r = run(['--feed', (td / 'rss.xml').as_uri(), '--dry-run', '--report', str(dry_report)])
+        check('--dry-run 不写报告文件', r.returncode == 0 and not dry_report.exists())
+        bad_cfg = {'vocabDir': '../missing-web', 'outputs': [{'out': 'x.json', 'feeds': [(td / 'rss.xml').as_uri()]}]}
+        (cfg_dir / 'bad.json').write_text(json.dumps(bad_cfg, ensure_ascii=False), encoding='utf-8')
+        r = run(['--config', str(cfg_dir / 'bad.json')])
+        check('配置 vocabDir 不存在时明确报错（退出码 2）',
+              r.returncode == 2 and 'vocabDir' in r.stderr and '不存在' in r.stderr, r.stderr.strip()[-100:])
     finally:
         srv.shutdown()
 

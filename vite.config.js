@@ -9,6 +9,8 @@ export default defineConfig({
   plugins: [react(), viteSingleFile()],
   build: {
     outDir: 'dist',
+    // 保留 dist 下由定时同步写入的 news.json / science.json（不随每次构建清空）
+    emptyOutDir: false,
     chunkSizeWarningLimit: 10000,
     assetsInlineLimit: 100000000,
     rollupOptions: {

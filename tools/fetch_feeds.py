@@ -19,6 +19,12 @@
   # 4) 本地测试（file:// 可用）
   python3 fetch_feeds.py --feed file:///tmp/sample.rss --section news --out /tmp/news.json --dry-run
 
+  # 5) 方案 B（WorkBuddy 定时任务）：直接写入词海目录并输出本次新增报告
+  python3 fetch_feeds.py --config feeds.planb.json --timeout 12
+
+  --vocab-dir / 配置 vocabDir：相对 out 路径写入词海 Web 目录（index.html 所在目录）；
+  --report / 配置 report：把本次新增条目写到 JSON（空列表也会写），供自动化生成简报/推送。
+
 定时任务（群晖/威联通 NAS，每天 07:30 抓取；配置与输出可放同目录）：
   30 7 * * * cd /volume1/web/vocab && /usr/bin/python3 fetch_feeds.py --config feeds.json >> fetch.log 2>&1
 
@@ -244,6 +250,27 @@ def pick_link(el):
     return text_link or atom_best or atom_any
 
 
+XML_CTRL_RE = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f]')
+XML_TAG_RE = re.compile(r'<[^>]+>')
+XML_ATTR_GAP_RE = re.compile(r'(["\'])(?=[A-Za-z_][A-Za-z0-9_.:-]*\s*=)')
+XML_BARE_AMP_RE = re.compile(r'&(?!(?:[A-Za-z][A-Za-z0-9]{1,8}|#\d+|#x[0-9A-Fa-f]+);)')
+
+
+def repair_xml(text):
+    """容错修复常见不合规订阅 XML：控制字符、标签内属性间缺空格、裸 &（CDATA 内不改）。"""
+    s = XML_CTRL_RE.sub('', text)
+    s = XML_TAG_RE.sub(lambda m: XML_ATTR_GAP_RE.sub(r'\1 ', m.group(0)), s)
+    try:
+        ET.fromstring(s)
+        return s
+    except ET.ParseError:
+        pass
+    parts = re.split(r'(<!\[CDATA\[[\s\S]*?\]\]>)', s)
+    for i in range(0, len(parts), 2):
+        parts[i] = XML_BARE_AMP_RE.sub('&amp;', parts[i])
+    return ''.join(parts)
+
+
 def parse_feed_text(xml_text, limit=8):
     """解析 RSS 2.0 / Atom，返回 (feed_info, items)。"""
     text = (xml_text or '').lstrip('\ufeff').strip()
@@ -252,7 +279,10 @@ def parse_feed_text(xml_text, limit=8):
     try:
         root = ET.fromstring(text)
     except ET.ParseError as e:
-        raise ValueError(f'XML 解析失败：{e}')
+        try:
+            root = ET.fromstring(repair_xml(text))
+        except ET.ParseError:
+            raise ValueError(f'XML 解析失败：{e}')
     rname = lname(root.tag)
     if rname == 'feed':
         feed_el = root
@@ -548,14 +578,80 @@ def collect_group_feeds(group, base_dir=''):
     return feeds
 
 
+def resolve_out_path(out_path, base_dir='', vocab_dir=''):
+    """相对 out 路径：优先落到词海目录（vocabDir），否则保持旧行为相对配置文件目录。"""
+    if not out_path or os.path.isabs(out_path):
+        return out_path
+    if vocab_dir:
+        return os.path.join(vocab_dir, out_path)
+    if base_dir:
+        return os.path.join(base_dir, out_path)
+    return out_path
+
+
+def report_item(article):
+    return {
+        'id': article.get('id', ''),
+        'section': article.get('section', ''),
+        'title': article.get('title', ''),
+        'source': article.get('source', ''),
+        'url': article.get('sourceUrl', ''),
+        'published': article.get('publishedDate') or article.get('published') or '',
+        'summary': article.get('summary') or '',
+        'license': article.get('license') or 'unknown',
+        'partial': bool(article.get('partial')),
+    }
+
+
+def group_result(code, out_path, section, **kw):
+    res = {'code': code, 'out': out_path, 'section': section, 'fetched': 0, 'new': 0,
+           'total': 0, 'feedsOk': 0, 'feedsFail': 0, 'newItems': []}
+    res.update(kw)
+    return res
+
+
+def write_report(path, new_items, groups, generated_at):
+    payload = {
+        'version': 1,
+        'generatedAt': generated_at,
+        'newCount': len(new_items),
+        'new': new_items,
+        'groups': groups,
+    }
+    parent = os.path.dirname(os.path.abspath(path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp = path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(payload, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+    print(f'[report] 本次新增 {len(new_items)} 篇 → {path}')
+
+
+def maybe_write_report(report_path, results, dry_run=False):
+    if not report_path or dry_run:
+        return 0
+    new_items = []
+    for res in results:
+        new_items.extend(res.get('newItems') or [])
+    stats = [{k: res.get(k) for k in ('out', 'section', 'code', 'fetched', 'new', 'total', 'feedsOk', 'feedsFail')}
+             for res in results]
+    now_iso = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    try:
+        write_report(report_path, new_items, stats, now_iso)
+        return 0
+    except Exception as e:
+        print(f'[error] 写入新增报告失败：{report_path}：{e}', file=sys.stderr)
+        return 1
+
+
 def run_group(group, opts, base_dir=''):
-    """抓取一个输出组并写入 JSON，返回退出码（0 成功，1 失败）。"""
+    """抓取一个输出组并写入 JSON，返回结果字典（code 0 成功，1 失败，2 配置错误）。"""
     section = group.get('section', 'news')
     if section not in ('news', 'science'):
         section = 'news'
     out_path = group.get('out') or ('news.json' if section == 'news' else 'science.json')
-    if base_dir and not os.path.isabs(out_path):
-        out_path = os.path.join(base_dir, out_path)
+    out_path = resolve_out_path(out_path, base_dir, opts.get('vocab_dir') or '')
     merge = bool(group['merge']) if 'merge' in group else True
     max_items = int(group.get('max') or opts.get('max') or 60)
     default_limit = int(group.get('limit') or opts.get('limit') or 8)
@@ -565,7 +661,7 @@ def run_group(group, opts, base_dir=''):
     feeds = collect_group_feeds(group, base_dir)
     if not feeds:
         print(f'[error] {out_path}：没有可抓取的订阅源（检查 feeds / opml / voa 配置）。', file=sys.stderr)
-        return 2
+        return group_result(2, out_path, section)
 
     now_iso = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
     existing, old_meta = load_existing(out_path) if merge else ([], None)
@@ -600,9 +696,12 @@ def run_group(group, opts, base_dir=''):
 
     if not incoming and not existing:
         print(f'[error] {out_path}：没有抓取到任何文章，未生成文件。', file=sys.stderr)
-        return 1
+        return group_result(1, out_path, section, feedsOk=ok_feeds, feedsFail=fail_feeds)
 
     merged = merge_articles(existing, incoming, max_items=max(1, max_items))
+    existing_keys = {dedup_key(a) for a in existing}
+    new_articles = [a for a in merged if dedup_key(a) not in existing_keys]
+    new_items = [report_item(a) for a in new_articles]
     lics = {a.get('license') for a in merged if a.get('license')}
     payload_license = next(iter(lics)) if len(lics) == 1 else 'unknown'
     srcs = {a.get('source') for a in merged if a.get('source')}
@@ -615,15 +714,17 @@ def run_group(group, opts, base_dir=''):
         'articles': merged,
         'stats': {'feedsOk': ok_feeds, 'feedsFail': fail_feeds, 'fetched': len(incoming), 'total': len(merged)},
     }
+    res = group_result(0, out_path, section, fetched=len(incoming), new=len(new_articles),
+                       total=len(merged), feedsOk=ok_feeds, feedsFail=fail_feeds, newItems=new_items)
     if dry_run:
-        print(f'[dry-run] {out_path}：抓取到 {len(incoming)} 篇，合并后共 {len(merged)} 篇（不写文件）')
-        return 0
+        print(f'[dry-run] {out_path}：抓取到 {len(incoming)} 篇，新增 {len(new_articles)} 篇，合并后共 {len(merged)} 篇（不写文件）')
+        return res
     tmp = out_path + '.tmp'
     with open(tmp, 'w', encoding='utf-8') as f:
         json.dump(payload, f, ensure_ascii=False, indent=1)
     os.replace(tmp, out_path)
-    print(f'[done] 写入 {out_path}：抓取 {len(incoming)} 篇，合并后 {len(merged)} 篇（成功源 {ok_feeds}，失败源 {fail_feeds}）')
-    return 0
+    print(f'[done] 写入 {out_path}：抓取 {len(incoming)} 篇，新增 {len(new_articles)} 篇，合并后 {len(merged)} 篇（成功源 {ok_feeds}，失败源 {fail_feeds}）')
+    return res
 
 
 def main(argv=None):
@@ -631,6 +732,8 @@ def main(argv=None):
     ap.add_argument('--config', default='', help='JSON 配置：一次运行多个输出组（news/science、逐源许可/来源/请求头），out/opml 相对配置文件目录')
     ap.add_argument('--section', choices=['news', 'science'], default='news', help='输出板块（默认 news）')
     ap.add_argument('--out', default='', help='输出文件（默认 news.json 或 science.json）')
+    ap.add_argument('--vocab-dir', default='', help='词海 Web 目录（index.html 所在目录）：设置后相对 out 路径写入该目录，直接供应用自动同步')
+    ap.add_argument('--report', default='', help='把本次新增条目写到 JSON（空列表也会写），供自动化生成简报/推送')
     ap.add_argument('--feed', action='append', default=[], help='RSS/Atom 地址（可多次指定，支持 file://）')
     ap.add_argument('--opml', default='', help='OPML 订阅列表文件（读取其中所有 xmlUrl）')
     ap.add_argument('--voa', action='store_true', help='加入 VOA Learning English 示例源（请先在浏览器确认地址可用）')
@@ -648,6 +751,13 @@ def main(argv=None):
         'max': args.max, 'license': args.license, 'source': args.source, 'merge': args.merge,
     }
 
+    cli_vocab = ''
+    if args.vocab_dir:
+        cli_vocab = os.path.abspath(os.path.expanduser(args.vocab_dir))
+        if not os.path.isdir(cli_vocab):
+            print(f'[error] 词海目录不存在：{cli_vocab}（--vocab-dir 应为 index.html 所在目录）', file=sys.stderr)
+            return 2
+
     if args.config:
         try:
             with open(args.config, 'r', encoding='utf-8') as f:
@@ -662,15 +772,33 @@ def main(argv=None):
             print('[error] 配置文件需要包含非空的 "outputs" 数组（或单个输出组）。', file=sys.stderr)
             return 2
         base_dir = os.path.dirname(os.path.abspath(args.config))
+        vocab_dir = cli_vocab
+        if not vocab_dir and isinstance(cfg, dict) and cfg.get('vocabDir'):
+            v = os.path.expanduser(str(cfg.get('vocabDir') or ''))
+            vocab_dir = v if os.path.isabs(v) else os.path.normpath(os.path.join(base_dir, v))
+            if not os.path.isdir(vocab_dir):
+                print(f'[error] 配置 vocabDir 指向的词海目录不存在：{vocab_dir}', file=sys.stderr)
+                return 2
+        opts['vocab_dir'] = vocab_dir
+        report_path = ''
+        if args.report:
+            report_path = os.path.abspath(os.path.expanduser(args.report))
+        elif isinstance(cfg, dict) and cfg.get('report'):
+            rp = os.path.expanduser(str(cfg.get('report') or ''))
+            report_path = rp if os.path.isabs(rp) else os.path.normpath(os.path.join(base_dir, rp))
+        results = []
         code = 0
         for idx, g in enumerate(groups):
             if not isinstance(g, dict):
                 print(f'[error] outputs[{idx}] 不是对象，已跳过。', file=sys.stderr)
                 code = max(code, 1)
                 continue
-            rc = run_group(g, opts, base_dir=base_dir)
-            if rc:
-                code = max(code, rc)
+            res = run_group(g, opts, base_dir=base_dir)
+            results.append(res)
+            if res['code']:
+                code = max(code, res['code'])
+        if maybe_write_report(report_path, results, dry_run=opts['dry_run']):
+            code = max(code, 1)
         return code
 
     group = {
@@ -682,7 +810,13 @@ def main(argv=None):
         ap.print_help()
         print('\n[error] 请至少指定 --config 配置文件、--feed URL、--opml 文件 或 --voa。', file=sys.stderr)
         return 2
-    return run_group(group, opts)
+    opts['vocab_dir'] = cli_vocab
+    res = run_group(group, opts)
+    report_path = os.path.abspath(os.path.expanduser(args.report)) if args.report else ''
+    code = res['code']
+    if maybe_write_report(report_path, [res], dry_run=opts['dry_run']):
+        code = max(code, 1)
+    return code
 
 
 if __name__ == '__main__':
