@@ -25,6 +25,7 @@ ZIP_PATH = ROOT / '词海-NAS部署包.zip'
 PLAIN_FILES = [
     ('index.html', 'dist/index.html'),
     ('部署说明.md', '部署说明.md'),
+    ('桌面端与分层部署方案.md', '桌面端与分层部署方案.md'),
     ('fetch_feeds.py', 'tools/fetch_feeds.py'),
     ('vocab_hub.py', 'tools/vocab_hub.py'),
     ('vocab_auth.py', 'tools/vocab_auth.py'),
