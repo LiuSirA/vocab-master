@@ -264,6 +264,9 @@ test('reading.json 数据完整性：40 篇公版名著全本、字段齐全、�
   assert.ok(ARTICLES.some((a) => a.level !== a.levelAuto), '应存在人工复核修正的难度')
   // 合集与词表
   assert.deepEqual(READ.collections.map((c) => c.key), ['aesop', 'andersen', 'grimm'])
+  const collCount = {}
+  for (const a of ARTICLES) if (a.collection) collCount[a.collection] = (collCount[a.collection] || 0) + 1
+  assert.deepEqual(collCount, { aesop: 10, andersen: 3, grimm: 4 }, '合集篇数应与说明一致')
   // 新增篇目覆盖：更多寓言/格林童话/短篇及公版来源链接
   for (const id of ['aesop-crow-pitcher', 'grimm-little-red-cap', 'grimm-hansel-gretel', 'ohenry-after-twenty-years', 'saki-story-teller', 'london-to-build-fire', 'andersen-emperor-clothes',
     'sewell-black-beauty', 'conan-doyle-scandal-bohemia', 'conan-doyle-red-headed-league', 'conan-doyle-blue-carbuncle', 'conan-doyle-speckled-band',
