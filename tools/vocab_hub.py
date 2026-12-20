@@ -58,6 +58,8 @@ AUTH_MAX_BODY = 8192
 STATE_MAX_BODY = 8 * 1024 * 1024
 ASR_MAX_BODY = 8 * 1024 * 1024      # /api/asr 音频上限（与状态一致）
 ASR_TIMEOUT = 40                    # 转发到语音识别服务的超时秒数
+ASSESS_MAX_BODY = 8 * 1024 * 1024   # /api/assess 音频上限（与状态一致）
+ASSESS_TIMEOUT = 60                 # 转发到音素级评测服务的超时秒数（模型推理较慢）
 DEFAULT_REFRESH_TIMEOUT = 12
 SECTIONS = ('news', 'science')
 AUTH_MAX_FAILS = 8       # 同一客户端 IP 在窗口内允许的令牌失败次数
@@ -125,8 +127,9 @@ class Hub(object):
     def __init__(self, vocab_dir, config, fetch_script, report_path, token,
                  job_timeout=240, refresh_timeout=DEFAULT_REFRESH_TIMEOUT,
                  token_source='env', token_file='', auth_max_fails=AUTH_MAX_FAILS,
-                 data_dir='~/.vocab_hub', asr_url=''):
+                 data_dir='~/.vocab_hub', asr_url='', assess_url=''):
         self.asr_url = self._normalize_asr_url(asr_url)
+        self.assess_url = self._normalize_assess_url(assess_url)
         self.vocab_dir = os.path.abspath(vocab_dir)
         self.config = os.path.abspath(config)
         self.fetch_script = os.path.abspath(fetch_script)
@@ -210,6 +213,56 @@ class Hub(object):
         except Exception:
             text = raw
         return str(text or '').strip()
+
+    @staticmethod
+    def _normalize_assess_url(raw):
+        """把音素级评测基址归一为 /assess 端点；空值表示未启用（档位3可选）。
+        支持 http://host:8791、http://host:8791/ 或完整 /assess。"""
+        s = str(raw or '').strip()
+        if not s:
+            return ''
+        s = s.rstrip('/')
+        if s.endswith('/assess'):
+            return s
+        return s + '/assess'
+
+    def assess_status(self):
+        return {'available': bool(self.assess_url)}
+
+    def assess_transcribe(self, audio_bytes, text, mime='audio/webm', language='en'):
+        """把音频与参考文本转发到本地音素级评测服务（/assess，JSON 协议），返回归一化结果字典。"""
+        if not self.assess_url:
+            raise ValueError('未配置音素级评测服务（--assess-url）')
+        payload = {
+            'audio': base64.b64encode(audio_bytes).decode('ascii'),
+            'text': str(text or ''),
+            'lang': str(language or 'en')[:8],
+            'mime': str(mime or 'audio/webm'),
+        }
+        body = json.dumps(payload).encode('utf-8')
+        req = urllib.request.Request(
+            self.assess_url, data=body, method='POST',
+            headers={'Content-Type': 'application/json'},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=ASSESS_TIMEOUT) as resp:
+                raw = resp.read().decode('utf-8', 'replace')
+        except urllib.error.HTTPError as e:
+            detail = ''
+            try:
+                detail = e.read().decode('utf-8', 'replace')[:160]
+            except Exception:
+                pass
+            raise RuntimeError(f'评测服务返回 HTTP {e.code}' + (f'：{detail}' if detail else ''))
+        except Exception as e:
+            raise RuntimeError('无法连接音素级评测服务：' + (e.reason if hasattr(e, 'reason') else str(e)))
+        try:
+            j = json.loads(raw)
+        except Exception:
+            raise RuntimeError('评测服务返回了非 JSON 响应')
+        if not isinstance(j, dict) or j.get('ok') is False:
+            raise RuntimeError(str(j.get('message') or '评测失败')[:160] if isinstance(j, dict) else '评测失败')
+        return j
 
     def reload_token(self):
         """SIGHUP/轮换：令牌来自文件时重新读取；环境变量来源不热更新。"""
@@ -644,6 +697,10 @@ class HubHandler(BaseHTTPRequestHandler):
             # 是否启用局域网语音识别（配置了 --asr-url）。无需鉴权，供前端选择输入通道。
             return self._send(200, {'ok': True, **hub.asr_status()})
 
+        if path == '/api/assess/status':
+            # 是否启用可选音素级评测（配置了 --assess-url）。无需鉴权，供前端决定是否显示增强评分。
+            return self._send(200, {'ok': True, **hub.assess_status()})
+
         if path == '/api/auth/status':
             st = accounts.status()
             return self._send(200, {'ok': True, 'needsSetup': st['needsSetup'],
@@ -744,6 +801,37 @@ class HubHandler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._send(502, {'ok': False, 'error': 'asr_failed', 'message': str(e)[:200]})
             return self._send(200, {'ok': True, 'text': text})
+
+        if path == '/api/assess':
+            user, _tok = self._require_session()
+            if not user:
+                return
+            body, err = self._read_json_body(required=True, limit=ASSESS_MAX_BODY)
+            if err:
+                return self._send_body_error(err)
+            if not hub.assess_url:
+                return self._send(503, {'ok': False, 'error': 'assess_not_configured',
+                                        'message': '未配置音素级评测服务，将使用本地流畅度分'})
+            audio_b64 = str(body.get('audio') or '')
+            text = str(body.get('text') or '').strip()
+            if not audio_b64:
+                return self._send(400, {'ok': False, 'error': 'bad_request', 'message': '缺少音频内容'})
+            if not text:
+                return self._send(400, {'ok': False, 'error': 'bad_request', 'message': '缺少参考文本'})
+            try:
+                audio_bytes = base64.b64decode(audio_b64, validate=True)
+            except Exception:
+                return self._send(400, {'ok': False, 'error': 'bad_request', 'message': '音频内容不是合法 base64'})
+            if not audio_bytes or len(audio_bytes) > ASSESS_MAX_BODY:
+                return self._send(413, {'ok': False, 'error': 'too_large', 'message': '音频过大'})
+            try:
+                result = hub.assess_transcribe(
+                    audio_bytes, text, mime=body.get('mime') or 'audio/webm',
+                    language=body.get('language') or 'en',
+                )
+            except Exception as e:
+                return self._send(502, {'ok': False, 'error': 'assess_failed', 'message': str(e)[:200]})
+            return self._send(200, result)
 
         if path == '/api/auth/logout':
             user, tok = self._require_session()
@@ -943,6 +1031,8 @@ def build_arg_parser():
                     help='局域网账户与学习数据目录（默认 ~/.vocab_hub；users.json 与 states/ 以 600 权限保存）')
     ap.add_argument('--asr-url', default=os.environ.get('VOCAB_HUB_ASR_URL', ''),
                     help='局域网语音识别服务地址（如 http://speaches:8000/v1；设置后启用 /api/asr 代理）')
+    ap.add_argument('--assess-url', default=os.environ.get('VOCAB_HUB_ASSESS_URL', ''),
+                    help='可选音素级评测服务地址（如 http://pronunciation:8791；设置后启用 /api/assess 代理，档位3可选）')
     ap.add_argument('--job-timeout', type=int, default=240, help='单次抓取子进程超时秒数（默认 240）')
     ap.add_argument('--refresh-timeout', type=int, default=DEFAULT_REFRESH_TIMEOUT,
                     help='每个订阅源的抓取超时秒数（默认 12，请求体可覆盖 5~30）')
@@ -981,7 +1071,7 @@ def main(argv=None):
               token_source=('env' if token_from_env else 'file'),
               token_file=os.path.abspath(os.path.expanduser(args.token_file)),
               data_dir=os.path.abspath(os.path.expanduser(args.data_dir)),
-              asr_url=args.asr_url)
+              asr_url=args.asr_url, assess_url=args.assess_url)
     try:
         httpd = HubServer((args.host, args.port), HubHandler, hub)
     except OSError as e:
@@ -1004,6 +1094,7 @@ def main(argv=None):
     print(f'[hub] 抓取配置：{config}', flush=True)
     print(f'[hub] 账户数据目录：{hub.data_dir}', flush=True)
     print(f'[hub] 局域网语音识别：' + (hub.asr_url if hub.asr_url else '未配置（前端将降级为浏览器识别/文字输入）'), flush=True)
+    print(f'[hub] 音素级发音评测（可选）：' + (hub.assess_url if hub.assess_url else '未配置（前端将只用本地流畅度分）'), flush=True)
     print(f'[hub] 令牌来源：{token_src}'
           + ('（可改令牌文件后发送 SIGHUP 热轮换）' if hub.token_source == 'file' else '（环境变量；轮换需重启）'),
           flush=True)

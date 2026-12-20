@@ -7,6 +7,12 @@
 # 还需要本地对话大模型（Ollama）时：
 #   docker compose --profile asr --profile llm up -d
 # 词海会自动用 http://speaches:8000/v1 作为 /api/asr 后端（见 environment）。
+#
+# 需要可选的音素级发音评测（档位3，默认关闭）时，追加 assess：
+#   docker compose --profile assess up -d
+# 并在 .env 里设 VOCAB_HUB_ASSESS_URL=http://pronunciation:8791
+# 首次启动会下载约 1.2GB 模型到 pronunciation-models 卷（仅一次）。
+# 不启用时，跟读打分仍用浏览器本地流畅度分析，功能不受影响。
 
 services:
   cihai:
@@ -23,6 +29,8 @@ services:
       #   VOCAB_HUB_ASR_URL=http://speaches:8000/v1
       # 然后用 docker compose --profile asr up -d 启动。
       VOCAB_HUB_ASR_URL: ${VOCAB_HUB_ASR_URL:-}
+      # 可选音素级评测：默认关闭；需要时在 .env 设 VOCAB_HUB_ASSESS_URL=http://pronunciation:8791
+      VOCAB_HUB_ASSESS_URL: ${VOCAB_HUB_ASSESS_URL:-}
       # 固定访问令牌强烈建议通过 .env 设置 VOCAB_HUB_TOKEN；留空则自动生成并写入 /data/hub_token
       VOCAB_HUB_TOKEN: ${VOCAB_HUB_TOKEN:-}
 
@@ -37,6 +45,21 @@ services:
     environment:
       PRELOAD_MODELS: '["Systran/faster-whisper-base"]'
     # 不映射端口到宿主机，仅容器内通过 http://speaches:8000 访问
+
+  # 档位3（可选）：音素级发音评测（OpenPronounce，CPU，音素级 GOP 评分）。
+  # 默认不启动；需要时 docker compose --profile assess up -d，并在 .env 设
+  # VOCAB_HUB_ASSESS_URL=http://pronunciation:8791。首次启动下载约 1.2GB 模型到卷。
+  pronunciation:
+    build:
+      context: .
+      dockerfile: Dockerfile.pronunciation
+    image: cihai-pronunciation:local
+    container_name: cihai-pronunciation
+    restart: unless-stopped
+    profiles: ["assess"]
+    volumes:
+      - pronunciation-models:/models
+    # 不映射端口到宿主机，仅容器内通过 http://pronunciation:8791 访问
 
   # 可选：本地对话大模型（词海设置里填 http://ollama:11434/v1，模型如 qwen2.5:3b）
   ollama:
@@ -54,4 +77,5 @@ services:
 volumes:
   cihai-data:
   speaches-cache:
+  pronunciation-models:
   ollama-data:

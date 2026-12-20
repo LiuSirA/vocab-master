@@ -490,6 +490,25 @@ button { cursor: pointer; border: none; background: none; color: inherit; }
 .bd-track div { height: 100%; background: linear-gradient(90deg,#34d399,#10b981); border-radius: 8px; }
 .bd-row em { font-style: normal; font-weight: 700; width: 24px; text-align: right; }
 .analysis-note { font-size: 10.5px; color: var(--muted); line-height: 1.6; margin: 16px 0 0; padding-top: 12px; border-top: 1px dashed var(--line); }
+/* 可选音素级评测卡片（档位3，默认关闭时整个卡片不渲染） */
+.pron-card { background: #fff; border: 1px solid #a7f3d0; border-radius: 16px; padding: 16px 18px; margin-top: 12px; }
+.pron-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+.pron-title { font-size: 13px; font-weight: 700; color: #047857; }
+.pron-score { margin-left: auto; font-size: 28px; font-weight: 800; color: #059669; line-height: 1; }
+.pron-score em { font-size: 11px; font-style: normal; font-weight: 400; color: var(--muted); margin-left: 2px; }
+.pron-unreliable { margin-left: auto; font-size: 11px; color: #b45309; background: #fffbeb; border-radius: 8px; padding: 5px 9px; }
+.pron-dims { display: grid; grid-template-columns: repeat(3,1fr); gap: 8px; }
+.pron-dims div { text-align: center; background: #f0fdf4; border-radius: 9px; padding: 9px 4px; }
+.pron-dims span { display: block; font-size: 10px; color: var(--muted); }
+.pron-dims strong { font-size: 16px; color: #065f46; }
+.pron-errors { margin-top: 12px; }
+.pron-errors-label { font-size: 11px; color: var(--muted); margin-bottom: 6px; }
+.pron-error-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; padding: 5px 0; border-top: 1px dashed var(--line); }
+.pron-word { font-weight: 700; }
+.pron-ph { color: #0369a1; font-family: ui-monospace, monospace; }
+.pron-heard { color: #b45309; }
+.pron-feedback { font-size: 12px; line-height: 1.5; margin: 12px 0 0; color: #065f46; }
+.pron-note { font-size: 10px; color: var(--muted); line-height: 1.5; margin: 10px 0 0; padding-top: 8px; border-top: 1px dashed var(--line); }
 .next-word-btn { display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; margin-top: 16px; border: 1px solid #c7d2fe; background: #eef2ff; color: #4338ca; border-radius: 12px; padding: 12px; font-size: 14px; font-weight: 600; cursor: pointer; }
 
 @media (min-width: 561px) {
@@ -821,6 +840,16 @@ button { cursor: pointer; border: none; background: none; color: inherit; }
 :root[data-theme="dark"] .feedback.ok { background: rgba(245,158,11,.14); color: #fcd34d; }
 :root[data-theme="dark"] .feedback.try { background: rgba(239,68,68,.14); color: #fca5a5; }
 :root[data-theme="dark"] .analysis-note { border-top-color: #2b3a5a; }
+:root[data-theme="dark"] .pron-card { background: #12201c; border-color: rgba(16,185,129,.35); }
+:root[data-theme="dark"] .pron-title { color: #6ee7b7; }
+:root[data-theme="dark"] .pron-score { color: #34d399; }
+:root[data-theme="dark"] .pron-unreliable { background: rgba(245,158,11,.14); color: #fcd34d; }
+:root[data-theme="dark"] .pron-dims div { background: rgba(16,185,129,.1); }
+:root[data-theme="dark"] .pron-dims strong { color: #6ee7b7; }
+:root[data-theme="dark"] .pron-ph { color: #7dd3fc; }
+:root[data-theme="dark"] .pron-heard { color: #fcd34d; }
+:root[data-theme="dark"] .pron-feedback { color: #a7f3d0; }
+:root[data-theme="dark"] .pron-note { border-top-color: #2b3a5a; }
 :root[data-theme="dark"] .modal-close { color: var(--muted); }
 
 /* 学习卡片背面可滚动（AI 助记展开时） */

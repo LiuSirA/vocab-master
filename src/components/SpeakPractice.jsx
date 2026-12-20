@@ -3,6 +3,7 @@ import { Mic, Square, Play, RotateCcw, Volume2, Activity, ChevronRight, ShieldCh
 import { getExamples } from '../lib/data.js'
 import { speak } from '../lib/speech.js'
 import { analyzeSpeech, scoreFeedback } from '../lib/audio.js'
+import { probeAssess, assessPronunciation, normalizeAssessmentResult } from '../lib/pronunciation.js'
 
 // 口语跟读练习卡片（嵌入学习页的「口语跟读」模式）
 // 录音只在本机处理，分析完全离线；卸载/切词时停止录音并释放麦克风
@@ -12,6 +13,11 @@ export default function SpeakPractice({ word, rate = 0.85, onNext, isLast = fals
   const [analysis, setAnalysis] = useState(null)
   const [analyzing, setAnalyzing] = useState(false)
   const [error, setError] = useState('')
+  // 档位3可选音素级评测：探测到才启用，未配置/失败一律静默降级到纯本地流畅度分
+  const [assessAvailable, setAssessAvailable] = useState(false)
+  const [pronunciation, setPronunciation] = useState(null)
+  const [assessing, setAssessing] = useState(false)
+  const assessAvailableRef = useRef(false)
 
   const recorderRef = useRef(null)
   const streamRef = useRef(null)
@@ -23,6 +29,10 @@ export default function SpeakPractice({ word, rate = 0.85, onNext, isLast = fals
 
   useEffect(() => {
     aliveRef.current = true
+    // 探测可选音素级评测服务（默认关闭，探测失败不报错）
+    probeAssess().then((ok) => {
+      if (aliveRef.current) { setAssessAvailable(ok); assessAvailableRef.current = ok }
+    }).catch(() => {})
     return () => {
       aliveRef.current = false
       try {
@@ -40,6 +50,7 @@ export default function SpeakPractice({ word, rate = 0.85, onNext, isLast = fals
     }
     setAudioUrl(null)
     setAnalysis(null)
+    setPronunciation(null)
     setError('')
     chunksRef.current = []
   }
@@ -67,6 +78,7 @@ export default function SpeakPractice({ word, rate = 0.85, onNext, isLast = fals
         const url = URL.createObjectURL(blob)
         audioUrlRef.current = url
         setAudioUrl(url)
+        // 本地流畅度分：始终运行，是默认基础
         setAnalyzing(true)
         try {
           const res = await analyzeSpeech(blob, wordRef.current)
@@ -75,6 +87,18 @@ export default function SpeakPractice({ word, rate = 0.85, onNext, isLast = fals
           if (aliveRef.current) setError('分析失败：' + (err.message || '未知错误'))
         } finally {
           if (aliveRef.current) setAnalyzing(false)
+        }
+        // 可选音素级评测：探测到服务才发起，失败静默降级（不影响上面的流畅度分）
+        if (assessAvailableRef.current) {
+          setAssessing(true)
+          try {
+            const raw = await assessPronunciation(blob, wordRef.current)
+            const normalized = normalizeAssessmentResult(raw)
+            if (aliveRef.current) setPronunciation(normalized)
+          } catch { /* 静默降级：评测失败时只用本地流畅度分 */ }
+          finally {
+            if (aliveRef.current) setAssessing(false)
+          }
         }
       }
       mr.start()
@@ -143,6 +167,7 @@ export default function SpeakPractice({ word, rate = 0.85, onNext, isLast = fals
         )}
         {recording && <div className="recording-hint"><span className="pulse-dot" /> 正在录音，读完点停止…</div>}
         {analyzing && <div className="recording-hint">正在本地分析音频…</div>}
+        {assessing && <div className="recording-hint">正在评测发音准确度…</div>}
         {error && <div className="speak-error">{error}</div>}
       </div>
 
@@ -184,13 +209,48 @@ export default function SpeakPractice({ word, rate = 0.85, onNext, isLast = fals
         </div>
       )}
 
+      {/* 可选音素级评测：仅当 Hub 配置了评测服务且结果可用时显示 */}
+      {pronunciation && (
+        <div className="pron-card">
+          <div className="pron-head">
+            <span className="pron-title">音素级评测</span>
+            {pronunciation.reliable ? (
+              pronunciation.score != null && <span className="pron-score">{pronunciation.score}<em>分</em></span>
+            ) : (
+              <span className="pron-unreliable">录音可能不匹配/过短，仅供参考</span>
+            )}
+          </div>
+          {pronunciation.reliable && (
+            <div className="pron-dims">
+              <div><span>准确度</span><strong>{pronunciation.accuracy ?? '—'}</strong></div>
+              <div><span>流利度</span><strong>{pronunciation.fluency ?? '—'}</strong></div>
+              <div><span>韵律</span><strong>{pronunciation.prosodic ?? '—'}</strong></div>
+            </div>
+          )}
+          {pronunciation.reliable && pronunciation.wordsWithErrors.length > 0 && (
+            <div className="pron-errors">
+              <div className="pron-errors-label">需改进的音素：</div>
+              {pronunciation.wordsWithErrors.slice(0, 5).map((e, i) => (
+                <div className="pron-error-row" key={i}>
+                  <span className="pron-word">{e.word || word.w}</span>
+                  <span className="pron-ph">标准 /{e.expected}/</span>
+                  {e.heard && <span className="pron-ph pron-heard">实际 /{e.heard}/</span>}
+                </div>
+              ))}
+            </div>
+          )}
+          {pronunciation.feedback && <p className="pron-feedback">{pronunciation.feedback}</p>}
+          <p className="pron-note">音素级评分由局域网评测服务在后台计算，音频不出局域网。</p>
+        </div>
+      )}
+
       <button className="next-word-btn" onClick={finish} disabled={recording || analyzing}>
         {isLast ? '完成本轮' : '下一个词'} <ChevronRight size={16} />
       </button>
 
       <div className="privacy-banner speak-privacy">
         <ShieldCheck size={15} />
-        <span>录音只在本机处理，绝不上传；流畅度分析完全离线，保护你的隐私。</span>
+        <span>流畅度分析完全在本机离线计算；仅当管理员启用音素级评测时，录音才会经你的局域网服务处理，绝不上传公网。</span>
       </div>
     </div>
   )

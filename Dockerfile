@@ -13,7 +13,8 @@ COPY dist/index.html /app/index.html
 # 账户与学习数据、令牌放在 /data（挂卷持久化）
 ENV VOCAB_HUB_DATA_DIR=/data \
     VOCAB_HUB_TOKEN_FILE=/data/hub_token \
-    VOCAB_HUB_ASR_URL=""
+    VOCAB_HUB_ASR_URL="" \
+    VOCAB_HUB_ASSESS_URL=""
 
 EXPOSE 8787
 
