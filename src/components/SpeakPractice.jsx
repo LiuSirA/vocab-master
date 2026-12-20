@@ -227,7 +227,11 @@ export default function SpeakPractice({ word, rate = 0.85, onNext, isLast = fals
               <div><span>韵律</span><strong>{pronunciation.prosodic ?? '—'}</strong></div>
             </div>
           )}
-          {pronunciation.reliable && pronunciation.wordsWithErrors.length > 0 && (
+          {!pronunciation.reliable && pronunciation.reasons?.length > 0 && (
+            <p className="pron-reason">{pronunciation.reasons[0]}</p>
+          )}
+          {/* 错词信息本身是识别结果，即使分数不可靠也应当展示 */}
+          {pronunciation.wordsWithErrors.length > 0 && (
             <div className="pron-errors">
               <div className="pron-errors-label">需改进的音素：</div>
               {pronunciation.wordsWithErrors.slice(0, 5).map((e, i) => (
@@ -237,6 +241,18 @@ export default function SpeakPractice({ word, rate = 0.85, onNext, isLast = fals
                   {e.heard && <span className="pron-ph pron-heard">实际 /{e.heard}/</span>}
                 </div>
               ))}
+              {pronunciation.wordsWithErrors.some((e) => e.phones?.length > 0) && (
+                <div className="pron-phoneme-hints">
+                  {pronunciation.wordsWithErrors.slice(0, 5).filter((e) => e.phones?.length > 0).map((e, i) => (
+                    <span className="pron-hint" key={'h' + i}>
+                      <strong>{e.word || word.w}</strong>
+                      {e.phones.map((p, j) => (
+                        <em key={j}>/{p.expected}/ → /{p.heard}/</em>
+                      ))}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           )}
           {pronunciation.feedback && <p className="pron-feedback">{pronunciation.feedback}</p>}

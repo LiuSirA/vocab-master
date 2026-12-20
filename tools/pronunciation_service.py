@@ -97,20 +97,98 @@ def _clamp01(value):
     return round(f, 3)
 
 
-def _normalize_errors(errors):
-    """OpenPronounce differences.errors[] → 前端精简的错读词列表。"""
+def _join_phones(seq):
+    """音素数组 → 可读字符串（真实引擎返回 ['h','ə','l','oʊ']）。"""
+    if isinstance(seq, (list, tuple)):
+        return ' '.join(str(p) for p in seq if str(p))
+    return str(seq or '')
+
+
+def _normalize_errors(differences):
+    """从真实引擎结构中提取"读错的词"。
+
+    OpenPronounce 1.1.0 的 errors 信息不在 differences.errors 里，而在
+    differences.words[]：逐词对齐结果，每项含
+        {position, word, expected:[音素], actual:[音素], confidence,
+         mispronounced:bool, phones:[{expected, heard, confidence, ...}]}
+    differences.errors / words_with_errors 在本版本中为空列表。
+
+    这里按 mispronounced 标记挑出错词，并给出该词的标准音素串、实际音素串，
+    以及逐音素的错读明细（expected != heard）。若 words 不可用，
+    再回退到 differences.errors 兼容其他版本。
+    """
     out = []
-    for e in errors or []:
+    words = differences.get('words') if isinstance(differences, dict) else None
+    if isinstance(words, list):
+        for w in words:
+            if not isinstance(w, dict):
+                continue
+            wrong = w.get('mispronounced')
+            phones = w.get('phones') if isinstance(w.get('phones'), list) else []
+            bad_phones = []
+            for p in phones:
+                if not isinstance(p, dict):
+                    continue
+                exp = str(p.get('expected') or '')
+                heard = str(p.get('heard') or '')
+                if not exp or not heard or exp == heard:
+                    continue
+                bad_phones.append({
+                    'expected': exp,
+                    'heard': heard,
+                    'confidence': _clamp01(p.get('confidence')),
+                })
+            # 没给 mispronounced 标记时，用"有错音素"兜底
+            if wrong is None:
+                wrong = bool(bad_phones)
+            if not wrong:
+                continue
+            out.append({
+                'word': str(w.get('word') or ''),
+                'expected': _join_phones(w.get('expected')),
+                'heard': _join_phones(w.get('actual')),
+                'position': w.get('position'),
+                'confidence': _clamp01(w.get('confidence')),
+                'phones': bad_phones,
+            })
+        return out
+
+    # 回退：其它版本或自定义引擎的 differences.errors
+    for e in (differences.get('errors') or []) if isinstance(differences, dict) else []:
         if not isinstance(e, dict):
             continue
         out.append({
             'word': str(e.get('word') or ''),
-            'expected': str(e.get('expected') or ''),
-            'heard': str(e.get('actual') or e.get('heard') or ''),
+            'expected': _join_phones(e.get('expected')),
+            'heard': _join_phones(e.get('actual') or e.get('heard')),
             'position': e.get('position'),
             'confidence': _clamp01(e.get('confidence')),
+            'phones': [],
         })
     return out
+
+
+# 引擎原始原因（英文）→ 中文提示。未知原因原样保留，便于排查。
+REASON_ZH = {
+    'the recording does not match the sentence': '录音与目标单词/句子不匹配，可能读成了别的词',
+    'the recording is too short': '录音太短，可能没读完整',
+    'the recording is too quiet': '录音音量太低',
+    'the recording is clipped': '录音有削波失真，音量过大',
+    'the recording is too noisy': '录音环境噪声过大',
+}
+
+
+def _normalize_reasons(reasons):
+    """引擎原因列表 → 中文可读提示。"""
+    out = []
+    for r in reasons or []:
+        if not isinstance(r, str):
+            continue
+        text = r.strip()
+        if not text:
+            continue
+        out.append(REASON_ZH.get(text.lower(), text))
+    return out[:8]
 
 
 def normalize_assessment(raw):
@@ -140,10 +218,10 @@ def normalize_assessment(raw):
         'fluency': _clamp_score(scores.get('fluency')),
         'prosodic': _clamp_score(scores.get('prosodic')),
         'reliable': bool(raw.get('reliable', True)),
-        'reasons': [str(r) for r in reasons][:8],
+        'reasons': _normalize_reasons(reasons),
         'phonemeErrorRate': _clamp01(differences.get('phoneme_error_rate')),
         'wordErrorRate': _clamp01(differences.get('word_error_rate')),
-        'wordsWithErrors': _normalize_errors(differences.get('errors')),
+        'wordsWithErrors': _normalize_errors(differences),
         'transcript': str(raw.get('transcribe') or '').strip() or None,
         'feedback': str(raw.get('feedback') or '').strip() or None,
         'language': str(raw.get('language') or DEFAULT_LANG),

@@ -74,7 +74,7 @@ docker compose --profile assess up -d     # 追加可选音素级发音评测（
 
 ```bash
 pnpm dev            # 本地开发
-npm test            # 构建 → 81 项单元测试 → 15 组端到端回归（554 项）
+npm test            # 构建 → 82 项单元测试 → 17 组端到端回归（612 项）
 npm run release     # 打包 NAS 部署包（词海-NAS部署包.zip，13 个文件，确定性输出）
 ```
 

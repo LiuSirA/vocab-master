@@ -9,8 +9,19 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
+# apt 镜像源可切换：默认官方源；国内网络可用 --build-arg APT_MIRROR=mirrors.tuna.tsinghua.edu.cn
+ARG APT_MIRROR=deb.debian.org
+ARG APT_SECURITY_MIRROR=deb.debian.org
+
 # 系统依赖：ffmpeg 解码浏览器 webm/opus 录音；espeak-ng 供 G2P 生成标准音素序列
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN set -eux; \
+    if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
+        sed -i "s|deb.debian.org/debian-security|${APT_SECURITY_MIRROR}/debian-security|g; s|deb.debian.org/debian|${APT_MIRROR}/debian|g" /etc/apt/sources.list.d/debian.sources; \
+    fi; \
+    if [ -f /etc/apt/sources.list ]; then \
+        sed -i "s|deb.debian.org/debian-security|${APT_SECURITY_MIRROR}/debian-security|g; s|deb.debian.org/debian|${APT_MIRROR}/debian|g" /etc/apt/sources.list; \
+    fi; \
+    apt-get update && apt-get install -y --no-install-recommends \
         ffmpeg espeak-ng \
     && rm -rf /var/lib/apt/lists/*
 

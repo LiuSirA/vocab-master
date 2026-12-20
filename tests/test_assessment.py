@@ -63,6 +63,42 @@ try:
           norm({'score': 60, 'reliable': False, 'reasons': ['recording too short']})['reliable'] is False)
     check('归一化：非法值收敛为 None',
           pmod._clamp_score('nan') is None and pmod._clamp_score(150) is None and norm(None) is None)
+
+    # 真实引擎结构（OpenPronounce 1.1.0）：错误信息在 differences.words[]，
+    # 而非 differences.errors（后者在该版本恒为空数组）
+    r_real = norm({
+        'score': 23, 'scores': {'total': 23, 'accuracy': 20, 'fluency': 25, 'prosodic': 22},
+        'reliable': False, 'reasons': ['the recording does not match the sentence'],
+        'language': 'en',
+        'differences': {
+            'phoneme_error_rate': None, 'word_error_rate': None,
+            'errors': [], 'words_with_errors': [],
+            'words': [
+                {'position': 0, 'word': 'yellow', 'expected': ['j', 'ɛ', 'l', 'oʊ'],
+                 'actual': ['s', 'ə', 'l', 'ɑ'], 'confidence': 0.467, 'mispronounced': True,
+                 'phones': [{'expected': 'j', 'heard': 's', 'confidence': 0.811},
+                            {'expected': 'ɛ', 'heard': 'ə', 'confidence': 0.708},
+                            {'expected': 'l', 'heard': 'l', 'confidence': 0.5},
+                            {'expected': 'oʊ', 'heard': 'ɑ', 'confidence': 0.629}]},
+                {'position': 1, 'word': 'world', 'expected': ['w', 'ɚ', 'l', 'd'],
+                 'actual': ['w', 'ɚ', 'l', 'd'], 'confidence': 0.4, 'mispronounced': False,
+                 'phones': [{'expected': 'w', 'heard': 'w', 'confidence': 0.9}]},
+            ],
+        },
+    })
+    check('归一化（真实结构）：从 differences.words 提取错读词',
+          len(r_real['wordsWithErrors']) == 1 and r_real['wordsWithErrors'][0]['word'] == 'yellow',
+          r_real['wordsWithErrors'])
+    check('归一化（真实结构）：标准/实际音素串拼接正确',
+          r_real['wordsWithErrors'][0]['expected'] == 'j ɛ l oʊ'
+          and r_real['wordsWithErrors'][0]['heard'] == 's ə l ɑ',
+          r_real['wordsWithErrors'][0])
+    check('归一化（真实结构）：逐音素错读明细只含 expected!=heard',
+          [p['expected'] for p in r_real['wordsWithErrors'][0]['phones']] == ['j', 'ɛ', 'oʊ'],
+          r_real['wordsWithErrors'][0]['phones'])
+    check('归一化（真实结构）：读对的词不进入错词列表', 'world' not in [w['word'] for w in r_real['wordsWithErrors']])
+    check('归一化（真实结构）：引擎英文原因转为中文提示',
+          r_real['reasons'] == ['录音与目标单词/句子不匹配，可能读成了别的词'], r_real['reasons'])
 except Exception as e:
     check('评测服务模块可导入且归一化可用', False, repr(e))
 

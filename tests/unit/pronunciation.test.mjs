@@ -43,3 +43,19 @@ test('归一化：NaN/Infinity 不进入 UI', () => {
   assert.equal(r.accuracy, null)
   assert.equal(r.fluency, null)
 })
+
+test('归一化：逐音素错读明细（phones）随错词一并透传', () => {
+  const r = normalizeAssessmentResult({
+    score: 23, reliable: false,
+    reasons: ['录音与目标单词/句子不匹配，可能读成了别的词'],
+    wordsWithErrors: [
+      { word: 'the', expected: 'ðə', heard: 'də', position: 0, confidence: 0.47,
+        phones: [{ expected: 'ð', heard: 'd', confidence: 0.81 }] },
+    ],
+  })
+  assert.equal(r.wordsWithErrors[0].phones.length, 1)
+  assert.equal(r.wordsWithErrors[0].phones[0].expected, 'ð')
+  assert.equal(r.wordsWithErrors[0].phones[0].heard, 'd')
+  assert.equal(r.reliable, false)
+  assert.equal(r.reasons.length, 1)
+})
