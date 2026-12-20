@@ -11,6 +11,7 @@ import {
   LEVEL_MAP, FORMS, THEMES, tokenize, wordKey, wordForms, splitSentences,
 } from '../lib/reading.js'
 import MnemonicSections from './MnemonicSections.jsx'
+import BankTags from './BankTags.jsx'
 import { LICENSE_LABELS, LICENSE_NOTES } from '../lib/feed.js'
 import READ from '../data/reading.json'
 
@@ -585,6 +586,7 @@ export default function ArticleReader({
             {(selected.entry?.ph || selected.gloss?.ph) && (
               <div className="modal-ph">/{selected.entry?.ph || selected.gloss?.ph}/</div>
             )}
+            <BankTags word={selWord || selected.raw} max={6} showNote className="rd-sheet-banks" />
             <div className="rd-sheet-defs">
               {selected.entry ? (
                 selected.entry.t.map((t, i) => <div className="modal-meaning" key={i}>{t}</div>)

@@ -8,6 +8,7 @@ import primary from '../data/primary.json'
 import junior from '../data/junior.json'
 import senior from '../data/senior.json'
 import examples from '../data/examples.json'
+import { buildBankBits, wordBanksFromBits } from './wordBanks.js'
 
 // 给词条附加双语例句（来自 open-learner-dict，CC BY-SA 4.0）
 // exs: [[en, zh], ...]  每个词最多 3 句场景例句
@@ -122,6 +123,14 @@ export function getWordIndex() {
     }
   }
   return _index
+}
+
+// 词库归属：返回某词的所属词库标签（四级大纲 / 六级新增 / 雅思词库 / 托福词库 / 学段词库）
+// 位掩码索引首次调用时构建一次，不落盘、不增加包体积
+let _bankBits = null
+export function getWordBanks(word) {
+  if (!_bankBits) _bankBits = buildBankBits(DATA)
+  return wordBanksFromBits(_bankBits.get(String(word || '').toLowerCase()) || 0, EXAMS)
 }
 
 // 从 exchange 字段解析词形变化

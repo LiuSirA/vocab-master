@@ -8,6 +8,7 @@ import { toSpelling } from '../lib/spelling.js'
 import AiHelper from '../components/AiHelper.jsx'
 import BatchMnemonic from '../components/BatchMnemonic.jsx'
 import StoryModal from '../components/StoryModal.jsx'
+import BankTags from '../components/BankTags.jsx'
 import { buildWorksheetHtml } from '../lib/worksheet.js'
 
 export default function WordbookView() {
@@ -110,6 +111,7 @@ export default function WordbookView() {
                     <div className="cw-head">
                       <strong>{toSpelling(w.w)}</strong>
                       {w.ph && <span className="cw-ph">/{w.ph}/</span>}
+                      <BankTags word={w.w} max={2} className="cw-banks" />
                     </div>
                     <div className="cw-def">{(w.t && w.t.length) ? w.t.join('；') : '（词典未收录，可结合原文理解）'}</div>
                     {w.from && <div className="cw-from">来自《{w.from}》</div>}
@@ -241,6 +243,7 @@ export default function WordbookView() {
                     {isK12 && w.v && w.v.length > 0 && (
                       <span className="wi-vers">{w.v.slice(0, 3).join('·')}{w.v.length > 3 ? ` +${w.v.length - 3}` : ''}</span>
                     )}
+                    <BankTags word={w.w} max={2} className="wi-banks" />
                     {m > 0 && <span className="wi-mastery"><span style={{ width: `${m}%` }} /></span>}
                   </span>
                 </button>
@@ -278,6 +281,7 @@ function WordModal({ word, progress, onClose, rate }) {
           <button className="audio-btn" onClick={() => speak(word.w, rate)} aria-label="朗读发音" title="朗读发音"><Volume2 size={22} /></button>
         </div>
         {word.ph && <div className="modal-ph">/{word.ph}/</div>}
+        <BankTags word={word.w} max={6} showNote className="modal-banks" />
         <div className="modal-section">
           <div className="modal-label">中文释义</div>
           {word.t.map((t, i) => <div className="modal-meaning" key={i}>{t}</div>)}

@@ -12,6 +12,7 @@ import AiHelper from '../components/AiHelper.jsx'
 import SpeakPractice from '../components/SpeakPractice.jsx'
 import BatchMnemonic from '../components/BatchMnemonic.jsx'
 import StoryModal from '../components/StoryModal.jsx'
+import BankTags from '../components/BankTags.jsx'
 import { getAIConfig, askDistractors } from '../lib/ai.js'
 
 const MODES = [
@@ -355,6 +356,7 @@ function WordHead({ word, rate, favorite, onFav, showPh = true }) {
         <button className={`star-btn ${favorite ? 'on' : ''}`} onClick={onFav} title="收藏"><Star size={19} fill={favorite ? 'currentColor' : 'none'} /></button>
       </div>
       {showPh && word.ph && <div className="word-ph">/{word.ph}/</div>}
+      <BankTags word={word.w} max={4} className="word-banks" />
     </div>
   )
 }

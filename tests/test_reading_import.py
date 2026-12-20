@@ -210,6 +210,8 @@ try:
         # 阅读生词本：词库外的补充词也可一键加入
         pg.locator('.rd-en .rd-w').filter(has_text='famished').first.click(); pg.wait_for_timeout(300)
         check('查词面板提供「加入生词本」按钮', pg.locator('.rd-sheet-custom').count() == 1 and '加入生词本' in pg.locator('.rd-sheet-custom').inner_text())
+        bk = pg.locator('.rd-sheet-banks').inner_text() if pg.locator('.rd-sheet-banks').count() else ''
+        check('查词面板显示词库归属标签（famish → 托福词库）', '托福词库' in bk, bk.replace('\n',' '))
         pg.locator('.rd-sheet-custom').click(); pg.wait_for_timeout(350)
         st = get_state(pg)
         cw = next((v for k, v in st['customWords'].items() if k.startswith('famish')), {})
